@@ -125,6 +125,8 @@ export class UIController {
   private btnShootCompactEl!: HTMLButtonElement;
   private btnPassCompactEl!: HTMLButtonElement;
   private btnPassCircleEl!: HTMLButtonElement;
+  private centerPassWrapEl!: HTMLElement;
+  private btnPassCenterEl!: HTMLButtonElement;
   private btnCutInPassEl!: HTMLButtonElement;
   private btnClearRoutePlayEl!: HTMLButtonElement;
 
@@ -332,8 +334,9 @@ export class UIController {
       this.btnShootCompactEl.classList.toggle('hidden', isTouchLayout || !playerHasBall);
       const canPass = ballMode === 'PLAYER' || ballMode === 'ALLY'; // not while a pass is in flight
       const risky = canPass && !passLaneOpen;
-      this.btnPassCircleEl.classList.toggle('hidden', !isTouchLayout);
-      this.btnPassCompactEl.classList.toggle('hidden', isTouchLayout);
+      const allyHasBall = ballMode === 'ALLY';
+      this.btnPassCircleEl.classList.toggle('hidden', !isTouchLayout || allyHasBall);
+      this.btnPassCompactEl.classList.toggle('hidden', isTouchLayout || allyHasBall);
       [this.btnPassCircleEl, this.btnPassCompactEl].forEach((btn) => {
         btn.disabled = !canPass;
         btn.classList.toggle('is-blocked', !canPass);
@@ -342,6 +345,11 @@ export class UIController {
       this.btnClearRoutePlayEl.classList.toggle('hidden', !hasRoute);
       this.btnStopPlayEl.classList.remove('hidden');
     }
+
+    // 6b. Big centre pass button while the teammate has the ball
+    const showCenterPass = phase === 'PLAYING' && ballMode === 'ALLY';
+    this.centerPassWrapEl.classList.toggle('hidden', !showCenterPass);
+    this.btnPassCenterEl.classList.toggle('is-risky', !passLaneOpen);
 
     // 7. Title overlay
     this.titleOverlayEl.classList.toggle('hidden', phase !== 'TITLE');
@@ -685,6 +693,16 @@ export class UIController {
 
     this.root.appendChild(bottomStack);
 
+    // Big pass button at the bottom centre: shown while the teammate holds the ball
+    this.centerPassWrapEl = document.createElement('div');
+    this.centerPassWrapEl.className = 'center-pass-wrap hidden';
+    this.centerPassWrapEl.innerHTML = `
+      <button type="button" id="btn-pass-center" class="btn-pass-center">
+        <span class="bpc-arrow" aria-hidden="true">➜</span>${TEXTS.BTN_PASS}
+      </button>
+    `;
+    this.root.appendChild(this.centerPassWrapEl);
+
     // 6. Title / menu screen (Pawapuro-style: glossy blue UI, card options, characters at the sides)
     this.titleOverlayEl = document.createElement('section');
     this.titleOverlayEl.className = 'menu-screen';
@@ -800,6 +818,7 @@ export class UIController {
     this.btnShootCompactEl = this.root.querySelector('#btn-shoot-compact')!;
     this.btnPassCompactEl = this.root.querySelector('#btn-pass-compact')!;
     this.btnPassCircleEl = this.root.querySelector('#btn-pass-circle')!;
+    this.btnPassCenterEl = this.root.querySelector('#btn-pass-center')!;
     this.btnCutInPassEl = this.root.querySelector('#btn-cutin-pass')!;
     this.btnClearRoutePlayEl = this.root.querySelector('#btn-clear-route-play')!;
 
@@ -912,7 +931,7 @@ export class UIController {
       this.actions.onShoot();
     });
 
-    [this.btnPassCompactEl, this.btnPassCircleEl].forEach((btn) => {
+    [this.btnPassCompactEl, this.btnPassCircleEl, this.btnPassCenterEl].forEach((btn) => {
       btn.addEventListener('click', () => {
         blurActive();
         this.actions.onPass();

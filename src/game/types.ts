@@ -107,9 +107,8 @@ export const GAME_CONSTANTS = {
   PASS_SPEED: 30,
   PASS_BLOCK_RADIUS: 1.0,
   PASS_RECEIVE_DISTANCE: 0.9,
-  ALLY_MIN_Z: -12.5,
-  ALLY_MAX_Z: 21.0,
-  ALLY_MAX_X: 19.5,
+  /** Defenders sent to watch the teammate hover this far from him (they never take the ball). */
+  ALLY_WATCH_RADIUS: 4.6,
   /** Enemy velocity follows its desired velocity at this rate (1/s): small inertia so cut-backs work. */
   ENEMY_INERTIA_RATE: 5.0,
 } as const;
