@@ -191,7 +191,8 @@ export class GameEngine {
       this.cameraRig.camera,
       this.pitchVisuals.groundPlane,
       {
-        canDrawRoute: () => this.phase === 'READY' || this.phase === 'PLAYING',
+        canDrawRoute: () =>
+          this.phase === 'READY' || this.phase === 'PLAYING' || this.phase === 'PAUSED',
         getPlayerPosition: () => ({ x: this.playerX, z: this.playerZ }),
         getCurrentRoute: () => this.activeRoute,
         onRouteChange: (route) => {
@@ -218,9 +219,14 @@ export class GameEngine {
         onPrimaryActionPressed: () => {
           if (this.phase === 'READY') {
             this.kickoff();
+          } else if (this.phase === 'PAUSED') {
+            this.resumeFromPause();
           } else if (this.phase === 'ROUND_RESULT' && this.roundResultGuardTimer <= 0) {
             this.nextRoundOrFinish();
           }
+        },
+        onTogglePause: () => {
+          this.togglePause();
         },
         onUserInteraction: () => {
           this.sound.unlock();
@@ -304,6 +310,46 @@ export class GameEngine {
     this.sound.playWhistle();
     this.phase = 'PLAYING';
     this.emitState();
+  }
+
+  /**
+   * Freezes gameplay right where everyone is standing so the child can redraw
+   * a brand-new escape dribble line starting from their current position!
+   */
+  public pauseForRedraw(): void {
+    if (this.phase !== 'PLAYING') return;
+    this.sound.unlock();
+    this.sound.playClick();
+    this.phase = 'PAUSED';
+    this.input.clearMovementState();
+    // Clear the previous route so drawing/clicking immediately starts fresh from current position
+    this.activeRoute = null;
+    this.refreshRouteVisual();
+    this.routeVisualizer.setManualAim(false, { x: 0, z: 0 }, 0, -1, false);
+
+    // Freeze actors cleanly in alert idle pose
+    this.playerActor.setAnimState('idle', 0);
+    for (const d of this.defenders) {
+      d.actor.setAnimState('idle', 0);
+    }
+    this.goalkeeper.actor.setAnimState('idle', 0);
+    this.emitState();
+  }
+
+  public resumeFromPause(): void {
+    if (this.phase !== 'PAUSED') return;
+    this.sound.unlock();
+    this.sound.playWhistle();
+    this.phase = 'PLAYING';
+    this.emitState();
+  }
+
+  public togglePause(): void {
+    if (this.phase === 'PLAYING') {
+      this.pauseForRedraw();
+    } else if (this.phase === 'PAUSED') {
+      this.resumeFromPause();
+    }
   }
 
   public clearDrawnRoute(): void {
@@ -463,6 +509,7 @@ export class GameEngine {
 
     this.refreshRouteVisual();
     this.routeVisualizer.setManualAim(false, { x: 0, z: 0 }, 0, -1, false);
+    this.cameraRig.snapToWide();
   }
 
   private readonly handleResize = (): void => {
@@ -508,6 +555,21 @@ export class GameEngine {
     this.goalkeeper.actor.update(dt, this.elapsed);
     this.routeVisualizer.update(this.elapsed);
     this.effects.update(dt);
+
+    // Dynamic camera work: zooms in smoothly as you approach the goal, pulls back when farther away
+    const dynamicActive =
+      this.settings.cameraDynamicZoom &&
+      (this.phase === 'PLAYING' ||
+        this.phase === 'PAUSED' ||
+        this.phase === 'SHOT_IN_FLIGHT' ||
+        this.phase === 'ROUND_RESULT');
+
+    const focusPos: Vec2 =
+      this.phase === 'SHOT_IN_FLIGHT' || this.phase === 'ROUND_RESULT'
+        ? { x: this.ballX, z: this.ballZ }
+        : { x: this.playerX, z: this.playerZ };
+
+    this.cameraRig.setDynamicFocus(focusPos, dynamicActive, this.phase === 'PAUSED');
     this.cameraRig.update(dt);
 
     this.renderer.render(this.scene, this.cameraRig.camera);
@@ -715,25 +777,25 @@ export class GameEngine {
   private updateGoalkeeperTracking(dt: number): void {
     const gk = this.goalkeeper;
     const speedRatio = 0.55 + (this.settings.enemySpeedPercent / 100) * 0.45;
-    const gkSpeed = 5.4 * speedRatio;
+    const gkSpeed = 4.2 * speedRatio;
 
-    // Position slightly proportionally between goal center and ball X so corners remain attackable
+    // Position proportionally between goal center and ball X so far corners stay rewarding to attack
     const desiredX = Math.max(
       -GAME_CONSTANTS.GK_MAX_X,
-      Math.min(GAME_CONSTANTS.GK_MAX_X, this.ballX * 0.62)
+      Math.min(GAME_CONSTANTS.GK_MAX_X, this.ballX * 0.48)
     );
     const dx = desiredX - gk.x;
-    if (Math.abs(dx) > 0.08) {
+    if (Math.abs(dx) > 0.1) {
       const step = Math.sign(dx) * Math.min(Math.abs(dx), gkSpeed * dt);
       gk.x += step;
-      gk.actor.setAnimState('run', 0.65);
+      gk.actor.setAnimState('run', 0.6);
     } else {
       gk.actor.setAnimState('idle', 0);
     }
 
     // Slightly step out if player enters the penalty box
-    const desiredZ = this.ballZ < -12 ? GAME_CONSTANTS.GK_BASE_Z + 1.1 : GAME_CONSTANTS.GK_BASE_Z;
-    gk.z += (desiredZ - gk.z) * Math.min(1, dt * 4);
+    const desiredZ = this.ballZ < -12 ? GAME_CONSTANTS.GK_BASE_Z + 0.9 : GAME_CONSTANTS.GK_BASE_Z;
+    gk.z += (desiredZ - gk.z) * Math.min(1, dt * 3.5);
 
     gk.facing = Math.atan2(this.ballX - gk.x, this.ballZ - gk.z);
     gk.actor.setPosition(gk.x, gk.z);
@@ -748,22 +810,23 @@ export class GameEngine {
     if (fz < -0.15) {
       const distZ = Math.max(1.0, this.ballZ - PITCH.GOAL_LINE_Z);
       const rawIntersectX = this.ballX + (fx / -fz) * distZ;
-      // Blend 55% natural aim with 45% goal-seeking so kids can accurately aim left/center/right corners
+      // Blend 50% natural aim with 50% goal-seeking so kids can accurately aim left/center/right corners
       const goalClampedX = Math.max(
-        -(PITCH.GOAL_HALF_WIDTH - 0.5),
-        Math.min(PITCH.GOAL_HALF_WIDTH - 0.5, rawIntersectX)
+        -(PITCH.GOAL_HALF_WIDTH - 0.8),
+        Math.min(PITCH.GOAL_HALF_WIDTH - 0.8, rawIntersectX)
       );
-      const assistedX = rawIntersectX * 0.45 + goalClampedX * 0.55;
+      const assistedX = rawIntersectX * 0.5 + goalClampedX * 0.5;
       const dx = assistedX - this.ballX;
       const dz = PITCH.GOAL_LINE_Z - this.ballZ;
       const len = Math.hypot(dx, dz);
       return { x: dx / len, z: dz / len };
     }
 
-    // If running sideways/downward when hitting Shoot, curl toward the nearest reachable corner of the goal
+    // If running sideways/downward when hitting Shoot, aim toward the open corner away from the keeper
+    const awayFromGk = this.goalkeeper.x >= 0 ? -3.4 : 3.4;
     const targetX = Math.max(
-      -(PITCH.GOAL_HALF_WIDTH - 0.85),
-      Math.min(PITCH.GOAL_HALF_WIDTH - 0.85, this.ballX * 0.35 + fx * 2.2)
+      -(PITCH.GOAL_HALF_WIDTH - 1.1),
+      Math.min(PITCH.GOAL_HALF_WIDTH - 1.1, awayFromGk + fx * 1.4)
     );
     const dx = targetX - this.ballX;
     const dz = PITCH.GOAL_LINE_Z - this.ballZ;
@@ -793,9 +856,9 @@ export class GameEngine {
 
     this.ballVx = dirX * GAME_CONSTANTS.SHOT_SPEED;
     this.ballVz = dirZ * GAME_CONSTANTS.SHOT_SPEED;
-    // Crisp low-rising arc that stays well beneath the 2.8m crossbar
+    // Crisp low-rising arc that stays well beneath the 3.4m crossbar
     const estFlightTime = Math.max(0.25, Math.min(1.6, len / GAME_CONSTANTS.SHOT_SPEED));
-    this.ballVy = Math.min(4.2, 2.2 + estFlightTime * 1.4);
+    this.ballVy = Math.min(4.6, 2.3 + estFlightTime * 1.45);
 
     this.ballPostHit = false;
     this.shotFlightTimer = 0;
@@ -808,7 +871,7 @@ export class GameEngine {
     this.routeVisualizer.setManualAim(false, { x: 0, z: 0 }, 0, -1, false);
     this.activeRoute = null;
 
-    // Compute Goalkeeper dive target (with realistic reaction delay)
+    // Compute Goalkeeper dive target (fair reaction delay so sharp corner shots score!)
     const tToGk = (this.goalkeeper.z - this.ballZ) / Math.min(-0.1, this.ballVz);
     const predictedX =
       tToGk > 0 ? this.ballX + this.ballVx * tToGk : targetX;
@@ -817,8 +880,8 @@ export class GameEngine {
       Math.min(GAME_CONSTANTS.GK_MAX_X, predictedX)
     );
     this.goalkeeper.reactionDelay = Math.max(
-      0.06,
-      0.2 - (this.settings.enemySpeedPercent / 100) * 0.08
+      0.14,
+      0.28 - (this.settings.enemySpeedPercent / 100) * 0.08
     );
     this.goalkeeper.diveState = 'none';
 
@@ -839,17 +902,17 @@ export class GameEngine {
       d.actor.setDangerHighlight(0);
     }
 
-    // Goalkeeper reaction & dive toward shot
+    // Goalkeeper reaction & dive toward shot (fair dive speed so corners beat the keeper)
     const gk = this.goalkeeper;
     if (gk.reactionDelay > 0) {
       gk.reactionDelay -= dt;
     } else {
-      const speedScale = 0.58 + (this.settings.enemySpeedPercent / 100) * 0.42;
-      const diveSpeed = 7.2 * speedScale;
+      const speedScale = 0.55 + (this.settings.enemySpeedPercent / 100) * 0.45;
+      const diveSpeed = 4.6 * speedScale;
       const dxGk = gk.targetX - gk.x;
       if (Math.abs(dxGk) > 0.1) {
         gk.x += Math.sign(dxGk) * Math.min(Math.abs(dxGk), diveSpeed * dt);
-        if (Math.abs(dxGk) > 0.85 && gk.diveState === 'none') {
+        if (Math.abs(dxGk) > 0.9 && gk.diveState === 'none') {
           gk.diveState = dxGk < 0 ? 'left' : 'right';
           gk.actor.setAnimState(gk.diveState === 'left' ? 'dive_left' : 'dive_right', 1);
         }

@@ -485,7 +485,7 @@ function createNetTexture(): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(canvas);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(3.5, 1.5);
+  tex.repeat.set(5.2, 1.8);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
@@ -542,7 +542,7 @@ function buildPerimeterBoards(): THREE.Group {
   const boards = new THREE.Group();
   const boardH = 1.35;
   const boardDepth = 0.38;
-  const backZ = PITCH.GOAL_LINE_Z - 3.6;
+  const backZ = PITCH.GOAL_LINE_Z - 4.1;
 
   // Left & Right boards behind the goal line (leaving clean space directly behind the goal mouth)
   const leftSpan = PITCH.HALF_WIDTH + 3.5 - PITCH.GOAL_HALF_WIDTH - 0.8;
@@ -579,7 +579,7 @@ function buildPerimeterBoards(): THREE.Group {
   boards.add(behindGoalBoard);
 
   // Side boards left and right along touchlines
-  const sideLength = PITCH.LENGTH + 3.6;
+  const sideLength = PITCH.LENGTH + 4.1;
   const sideBoardX = PITCH.HALF_WIDTH + 3.6;
   const sideCenterZ = (PITCH.HALFWAY_LINE_Z + backZ) * 0.5;
 
@@ -607,7 +607,7 @@ function buildStandsAndCrowd(): { standsGroup: THREE.Group; spectators: Spectato
   // 3 stepped concrete tiers behind the goal
   const tierDepth = 1.9;
   const tierHeight = 0.85;
-  const startZ = PITCH.GOAL_LINE_Z - 4.8;
+  const startZ = PITCH.GOAL_LINE_Z - 5.3;
 
   for (let row = 0; row < 3; row++) {
     const h = (row + 1) * tierHeight + 0.5;

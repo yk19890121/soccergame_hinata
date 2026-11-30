@@ -10,6 +10,7 @@ export interface InputCallbacks {
   onManualOverride: () => void;
   onShootPressed: () => void;
   onPrimaryActionPressed: () => void;
+  onTogglePause: () => void;
   onUserInteraction: () => void;
 }
 
@@ -225,6 +226,12 @@ export class InputController {
         }
         this.callbacks.onUserInteraction();
         this.callbacks.onPrimaryActionPressed();
+        return;
+      }
+
+      if ((e.code === 'Escape' || e.code === 'KeyP') && !e.repeat) {
+        this.callbacks.onUserInteraction();
+        this.callbacks.onTogglePause();
       }
     });
 
@@ -418,7 +425,11 @@ function clampInsidePitch(p: Vec2): Vec2 {
  * for angled approaches, or center when dead-on). Kids can also click inside the goal to override.
  */
 function computeSmartGoalTargetX(shootPoint: Vec2): number {
-  const maxCorner = PITCH.GOAL_HALF_WIDTH - 0.9;
-  const farPostBias = -Math.sign(shootPoint.x) * Math.min(maxCorner, Math.abs(shootPoint.x) * 0.16);
-  return Math.max(-maxCorner, Math.min(maxCorner, farPostBias));
+  const maxCorner = PITCH.GOAL_HALF_WIDTH - 1.35;
+  // Aim toward the open far corner so shots from either wing naturally beat the goalkeeper
+  const sideBias =
+    Math.abs(shootPoint.x) < 1.2
+      ? 2.8
+      : -Math.sign(shootPoint.x) * Math.min(maxCorner, 2.4 + Math.abs(shootPoint.x) * 0.22);
+  return Math.max(-maxCorner, Math.min(maxCorner, sideBias));
 }

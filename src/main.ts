@@ -21,6 +21,8 @@ async function bootstrap(): Promise<void> {
   ui = new UIController(uiRoot, {
     onStart: () => engine.startSession(),
     onKickoff: () => engine.kickoff(),
+    onPause: () => engine.pauseForRedraw(),
+    onResume: () => engine.resumeFromPause(),
     onClearRoute: () => engine.clearDrawnRoute(),
     onShoot: () => engine.triggerManualShoot(),
     onNextRound: () => engine.nextRoundOrFinish(),

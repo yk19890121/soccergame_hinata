@@ -13,6 +13,8 @@ export const TEXTS = {
   // Primary buttons
   BTN_START: 'スタート',
   BTN_KICKOFF: 'キックオフ！',
+  BTN_STOP: 'ストップ！',
+  BTN_RESUME: 'つづける！',
   BTN_SHOOT: 'シュート！',
   BTN_NEXT_ROUND: 'つぎの チャレンジへ',
   BTN_SEE_RESULT: 'けっかを みる！',
@@ -32,6 +34,9 @@ export const TEXTS = {
   UNIT_PEOPLE: 'にん',
   LABEL_ENEMY_SPEED: 'てきの スピード',
   LABEL_ENEMY_SPEED_NOTE: 'じぶんの はやさ（100%）を きじゅんに えらべるよ',
+  LABEL_CAMERA_WORK: 'カメラの うごき',
+  CAMERA_DYNAMIC_ON: 'ゴールで よる（おすすめ）',
+  CAMERA_DYNAMIC_OFF: 'ずっと ぜんたい',
 
   // Speed presets
   SPEED_PRESETS: [
@@ -45,18 +50,21 @@ export const TEXTS = {
   CONTROLS_TITLE: 'そうさの しかた',
   CONTROL_PC_MOVE: 'やじるしキー：じぶんを うごかす',
   CONTROL_PC_SHOOT: 'スペースキー：シュートを うつ',
-  CONTROL_MOUSE_DRAW: 'マウスで せんを ひく：とおる みちを きめて シュート！',
-  CONTROL_TOUCH: 'スマホ：ひだりスティックで うごかして、みぎボタンで シュート！',
+  CONTROL_MOUSE_DRAW: 'マウスで せんを ひく：とおる みちを きめて シュート！あぶない ときは「ストップ！」で ひきなおせるよ',
+  CONTROL_TOUCH: 'スマホ：ひだりスティックで うごかして、みぎボタンで シュート＆ストップ！',
 
-  // Ready / in-game hints
+  // Ready / in-game / paused hints
   READY_TITLE: 'コースを かんがえよう！',
   READY_HINT_PC: 'せんを ひいてから キックオフ しても いいし、キックオフ してから やじるしキーでも うごかせるよ！',
   READY_HINT_TOUCH: 'ゆびで せんを ひいてから キックオフ しても いいし、スティックでも うごかせるよ！',
   READY_ROUTE_SET: 'ルート せってい じゅんび オッケー！ キックオフを おそう！',
-  PLAYING_HINT_MANUAL: 'てきから にげて、スペースキーか ボタンで シュート！',
-  PLAYING_HINT_MANUAL_TOUCH: 'てきから にげて、みぎの ボタンで シュート！',
-  PLAYING_HINT_ROUTE: 'せんに そって ドリブルちゅう！ ポイントで シュートするよ！',
+  PLAYING_HINT_MANUAL: 'てきから にげて、スペースキーか ボタンで シュート！ あぶない ときは「ストップ！」',
+  PLAYING_HINT_MANUAL_TOUCH: 'てきから にげて、ボタンで シュート＆ストップ！',
+  PLAYING_HINT_ROUTE: 'せんに そって ドリブルちゅう！ とられそうなら「ストップ！」を おそう！',
   PLAYING_HINT_AIM_GOAL: 'ゴールを クリックすると ねらう ばしょも かえられるよ！',
+  PAUSED_BADGE: 'ストップちゅう',
+  PAUSED_HINT_EMPTY: 'いまの ばしょから あたらしい せんを ひけるよ！ きめたら「つづける！」を おそう！',
+  PAUSED_HINT_ROUTE_SET: 'あたらしい コース オッケー！「つづける！」で もういちど はしりだすよ！',
 
   // HUD
   HUD_CHALLENGE_PREFIX: 'チャレンジ',

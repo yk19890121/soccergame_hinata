@@ -7,6 +7,7 @@ export type GamePhase =
   | 'TITLE'
   | 'READY'
   | 'PLAYING'
+  | 'PAUSED'
   | 'SHOT_IN_FLIGHT'
   | 'ROUND_RESULT'
   | 'FINAL_RESULT';
@@ -26,6 +27,8 @@ export interface GameSettings {
   enemyCount: number;
   /** Enemy movement speed as a percentage of player speed (50 to 130). */
   enemySpeedPercent: number;
+  /** Whether camera dynamically zooms in near the goal and pulls back when farther away. */
+  cameraDynamicZoom: boolean;
   /** Whether synthesized Web Audio sound effects are enabled. */
   soundEnabled: boolean;
 }
@@ -58,18 +61,18 @@ export const PITCH = {
   GOAL_LINE_Z: -24,
   HALFWAY_LINE_Z: 24,
   CENTER_CIRCLE_RADIUS: 6.5,
-  PENALTY_WIDTH: 22,
+  PENALTY_WIDTH: 25,
   PENALTY_DEPTH: 11.5,
-  GOAL_AREA_WIDTH: 11,
-  GOAL_AREA_DEPTH: 4.5,
+  GOAL_AREA_WIDTH: 16,
+  GOAL_AREA_DEPTH: 4.8,
   PENALTY_SPOT_Z: -16.5,
-  GOAL_WIDTH: 8.0,
-  GOAL_HALF_WIDTH: 4.0,
-  GOAL_HEIGHT: 2.8,
-  GOAL_DEPTH: 2.4,
-  POST_RADIUS: 0.14,
+  GOAL_WIDTH: 12.4,
+  GOAL_HALF_WIDTH: 6.2,
+  GOAL_HEIGHT: 3.4,
+  GOAL_DEPTH: 3.0,
+  POST_RADIUS: 0.16,
   APRON_SIDE: 5.5,
-  APRON_BACK: 6.0,
+  APRON_BACK: 6.5,
   APRON_FRONT: 4.5,
 } as const;
 
@@ -80,17 +83,17 @@ export const GAME_CONSTANTS = {
   PLAYER_SPEED: 8.6,
   PLAYER_RADIUS: 0.72,
   ENEMY_RADIUS: 0.74,
-  GK_RADIUS: 0.80,
+  GK_RADIUS: 0.78,
   BALL_RADIUS: 0.56,
   BALL_DRIBBLE_OFFSET: 1.28,
-  SHOT_SPEED: 26.0,
+  SHOT_SPEED: 26.5,
   TACKLE_DISTANCE: 1.25,
-  GK_TACKLE_DISTANCE: 1.35,
+  GK_TACKLE_DISTANCE: 1.25,
   SHOT_BLOCK_RADIUS: 0.96,
-  GK_SAVE_RADIUS_STANDING: 1.02,
-  GK_SAVE_RADIUS_DIVING: 1.32,
+  GK_SAVE_RADIUS_STANDING: 0.85,
+  GK_SAVE_RADIUS_DIVING: 1.08,
   GK_BASE_Z: -22.5,
-  GK_MAX_X: 3.45,
+  GK_MAX_X: 4.3,
   ROUTE_WAYPOINT_SPACING: 0.75,
   ROUTE_REACH_THRESHOLD: 0.72,
   SHOOT_POINT_REACH_THRESHOLD: 0.82,
@@ -99,5 +102,6 @@ export const GAME_CONSTANTS = {
 export const DEFAULT_SETTINGS: GameSettings = {
   enemyCount: 5,
   enemySpeedPercent: 75,
+  cameraDynamicZoom: true,
   soundEnabled: true,
 };

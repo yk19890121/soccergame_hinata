@@ -6,6 +6,8 @@ import { getTitleForScore } from '../game/titles';
 export interface UIActions {
   onStart: () => void;
   onKickoff: () => void;
+  onPause: () => void;
+  onResume: () => void;
   onClearRoute: () => void;
   onShoot: () => void;
   onNextRound: () => void;
@@ -16,7 +18,7 @@ export interface UIActions {
 
 /**
  * Manages all HTML UI overlays strictly in Japanese Hiragana & Katakana.
- * Non-modal gameplay controls preserve direct pointer/touch access to the 3D grass pitch.
+ * Non-modal gameplay & paused controls preserve direct pointer/touch access to the 3D grass pitch.
  */
 export class UIController {
   private readonly root: HTMLElement;
@@ -26,6 +28,7 @@ export class UIController {
   private modalDraft: GameSettings = {
     enemyCount: 5,
     enemySpeedPercent: 75,
+    cameraDynamicZoom: true,
     soundEnabled: true,
   };
   private lastSnapshot: EngineSnapshot | null = null;
@@ -37,6 +40,7 @@ export class UIController {
   private hudGoalCountEl!: HTMLElement;
   private hudMetaEl!: HTMLElement;
   private btnSoundEl!: HTMLButtonElement;
+  private pausedBadgeWrapEl!: HTMLElement;
 
   private hintStripWrapEl!: HTMLElement;
   private hintStripEl!: HTMLElement;
@@ -44,10 +48,14 @@ export class UIController {
   private readyBarEl!: HTMLElement;
   private btnClearRouteReadyEl!: HTMLButtonElement;
 
+  private pausedBarEl!: HTMLElement;
+  private btnClearRoutePausedEl!: HTMLButtonElement;
+
   private playControlsEl!: HTMLElement;
   private joystickAreaEl!: HTMLElement;
   private joystickBaseEl!: HTMLElement;
   private joystickKnobEl!: HTMLElement;
+  private btnStopPlayEl!: HTMLButtonElement;
   private btnShootCircleEl!: HTMLButtonElement;
   private btnShootCompactEl!: HTMLButtonElement;
   private btnClearRoutePlayEl!: HTMLButtonElement;
@@ -57,6 +65,7 @@ export class UIController {
   private titleSpeedSliderEl!: HTMLInputElement;
   private titleSpeedReadoutEl!: HTMLElement;
   private titlePresetBtns: HTMLButtonElement[] = [];
+  private titleCameraBtns: HTMLButtonElement[] = [];
 
   private roundResultWrapEl!: HTMLElement;
   private roundResultCardEl!: HTMLElement;
@@ -78,6 +87,7 @@ export class UIController {
   private modalSpeedSliderEl!: HTMLInputElement;
   private modalSpeedReadoutEl!: HTMLElement;
   private modalPresetBtns: HTMLButtonElement[] = [];
+  private modalCameraBtns: HTMLButtonElement[] = [];
 
   constructor(root: HTMLElement, actions: UIActions) {
     this.root = root;
@@ -117,8 +127,11 @@ export class UIController {
       this.renderPips(this.hudPipsEl, totalRounds, records, phase === 'FINAL_RESULT' ? -1 : roundIndex);
     }
 
+    // Paused status badge near top center
+    this.pausedBadgeWrapEl.classList.toggle('hidden', phase !== 'PAUSED');
+
     // 2. Contextual hint strip
-    const showHint = phase === 'READY' || phase === 'PLAYING';
+    const showHint = phase === 'READY' || phase === 'PLAYING' || phase === 'PAUSED';
     this.hintStripWrapEl.classList.toggle('hidden', !showHint);
     if (phase === 'READY') {
       if (hasRoute) {
@@ -126,6 +139,14 @@ export class UIController {
         this.hintStripEl.classList.add('route-ready');
       } else {
         this.hintStripEl.textContent = isTouchLayout ? TEXTS.READY_HINT_TOUCH : TEXTS.READY_HINT_PC;
+        this.hintStripEl.classList.remove('route-ready');
+      }
+    } else if (phase === 'PAUSED') {
+      if (hasRoute) {
+        this.hintStripEl.textContent = TEXTS.PAUSED_HINT_ROUTE_SET;
+        this.hintStripEl.classList.add('route-ready');
+      } else {
+        this.hintStripEl.textContent = TEXTS.PAUSED_HINT_EMPTY;
         this.hintStripEl.classList.remove('route-ready');
       }
     } else if (phase === 'PLAYING') {
@@ -141,7 +162,11 @@ export class UIController {
     this.readyBarEl.classList.toggle('hidden', phase !== 'READY');
     this.btnClearRouteReadyEl.classList.toggle('hidden', !hasRoute);
 
-    // 4. Playing controls (Mobile joystick + big shoot button OR Desktop compact shoot button)
+    // 4. Paused action bar (Clear Line + Resume from current spot)
+    this.pausedBarEl.classList.toggle('hidden', phase !== 'PAUSED');
+    this.btnClearRoutePausedEl.classList.toggle('hidden', !hasRoute);
+
+    // 5. Playing controls (Mobile stick + stop + shoot / Desktop stop + shoot)
     const showPlayControls = phase === 'PLAYING';
     this.playControlsEl.classList.toggle('hidden', !showPlayControls);
     if (showPlayControls) {
@@ -149,9 +174,10 @@ export class UIController {
       this.btnShootCircleEl.classList.toggle('hidden', !isTouchLayout);
       this.btnShootCompactEl.classList.toggle('hidden', isTouchLayout);
       this.btnClearRoutePlayEl.classList.toggle('hidden', !hasRoute);
+      this.btnStopPlayEl.classList.remove('hidden');
     }
 
-    // 5. Title overlay
+    // 6. Title overlay
     this.titleOverlayEl.classList.toggle('hidden', phase !== 'TITLE');
     if (phase === 'TITLE') {
       this.syncSettingsControls(
@@ -159,11 +185,12 @@ export class UIController {
         this.titleCountBtns,
         this.titleSpeedSliderEl,
         this.titleSpeedReadoutEl,
-        this.titlePresetBtns
+        this.titlePresetBtns,
+        this.titleCameraBtns
       );
     }
 
-    // 6. Round Result banner
+    // 7. Round Result banner
     this.roundResultWrapEl.classList.toggle('hidden', phase !== 'ROUND_RESULT');
     if (phase === 'ROUND_RESULT' && lastOutcome) {
       const copy = TEXTS.OUTCOMES[lastOutcome];
@@ -175,7 +202,7 @@ export class UIController {
         roundIndex + 1 >= totalRounds ? TEXTS.BTN_SEE_RESULT : TEXTS.BTN_NEXT_ROUND;
     }
 
-    // 7. Final Result screen
+    // 8. Final Result screen
     this.finalOverlayEl.classList.toggle('hidden', phase !== 'FINAL_RESULT');
     if (phase === 'FINAL_RESULT') {
       const goals = records.filter((r) => r.success).length;
@@ -192,7 +219,7 @@ export class UIController {
       );
     }
 
-    // 8. In-game settings modal
+    // 9. In-game settings modal
     this.settingsModalEl.classList.toggle('hidden', !this.settingsModalOpen);
     if (this.settingsModalOpen) {
       this.syncSettingsControls(
@@ -200,7 +227,8 @@ export class UIController {
         this.modalCountBtns,
         this.modalSpeedSliderEl,
         this.modalSpeedReadoutEl,
-        this.modalPresetBtns
+        this.modalPresetBtns,
+        this.modalCameraBtns
       );
     }
   }
@@ -234,7 +262,8 @@ export class UIController {
     countBtns: HTMLButtonElement[],
     slider: HTMLInputElement,
     readout: HTMLElement,
-    presetBtns: HTMLButtonElement[]
+    presetBtns: HTMLButtonElement[],
+    cameraBtns: HTMLButtonElement[]
   ): void {
     countBtns.forEach((btn) => {
       const val = Number(btn.dataset.count);
@@ -246,10 +275,14 @@ export class UIController {
       const val = Number(btn.dataset.speed);
       btn.classList.toggle('active', val === settings.enemySpeedPercent);
     });
+    cameraBtns.forEach((btn) => {
+      const isDynamic = btn.dataset.camera === 'dynamic';
+      btn.classList.toggle('active', isDynamic === settings.cameraDynamicZoom);
+    });
   }
 
   private buildDOM(): void {
-    // --- Top section wrapper (HUD only so stadium stands stay completely unobstructed) ---
+    // --- Top section wrapper (HUD + Paused status badge) ---
     const topStack = document.createElement('div');
 
     // 1. Top HUD
@@ -268,9 +301,16 @@ export class UIController {
       </div>
     `;
     topStack.appendChild(this.topHudEl);
+
+    // Paused status pill right under HUD
+    this.pausedBadgeWrapEl = document.createElement('div');
+    this.pausedBadgeWrapEl.className = 'paused-badge-wrap hidden';
+    this.pausedBadgeWrapEl.innerHTML = `<span class="paused-badge">⏸ ${TEXTS.PAUSED_BADGE}</span>`;
+    topStack.appendChild(this.pausedBadgeWrapEl);
+
     this.root.appendChild(topStack);
 
-    // --- Bottom section wrapper (Hint strip + Ready bar + Playing controls) ---
+    // --- Bottom section wrapper (Hint strip + Ready bar + Paused bar + Playing controls) ---
     const bottomStack = document.createElement('div');
 
     // 2. Hint strip (compactly anchored above bottom action bar)
@@ -290,7 +330,16 @@ export class UIController {
     `;
     bottomStack.appendChild(this.readyBarEl);
 
-    // 4. Playing controls (Mobile stick + shoot / Desktop compact shoot)
+    // 4. Paused bar (Clear Route & Resume)
+    this.pausedBarEl = document.createElement('div');
+    this.pausedBarEl.className = 'ready-action-bar hidden';
+    this.pausedBarEl.innerHTML = `
+      <button type="button" id="btn-clear-route-paused" class="btn-danger-soft hidden">${TEXTS.BTN_CLEAR_LINE}</button>
+      <button type="button" id="btn-resume-play" class="btn-resume">▶ ${TEXTS.BTN_RESUME}</button>
+    `;
+    bottomStack.appendChild(this.pausedBarEl);
+
+    // 5. Playing controls (Mobile stick + stop + shoot / Desktop stop + shoot)
     this.playControlsEl = document.createElement('div');
     this.playControlsEl.className = 'play-controls-layer hidden';
     this.playControlsEl.innerHTML = `
@@ -302,15 +351,18 @@ export class UIController {
       </div>
       <div class="right-play-actions">
         <button type="button" id="btn-clear-route-play" class="btn-danger-soft hidden">${TEXTS.BTN_CLEAR_LINE}</button>
-        <button type="button" id="btn-shoot-circle" class="btn-shoot-circle hidden">⚽<span>${TEXTS.BTN_SHOOT}</span></button>
-        <button type="button" id="btn-shoot-compact" class="btn-shoot-compact hidden">⚽ ${TEXTS.BTN_SHOOT}</button>
+        <div class="play-action-row">
+          <button type="button" id="btn-stop-play" class="btn-stop">⏸ ${TEXTS.BTN_STOP}</button>
+          <button type="button" id="btn-shoot-circle" class="btn-shoot-circle hidden">⚽<span>${TEXTS.BTN_SHOOT}</span></button>
+          <button type="button" id="btn-shoot-compact" class="btn-shoot-compact hidden">⚽ ${TEXTS.BTN_SHOOT}</button>
+        </div>
       </div>
     `;
     bottomStack.appendChild(this.playControlsEl);
 
     this.root.appendChild(bottomStack);
 
-    // 5. Title & Start Overlay
+    // 6. Title & Start Overlay
     this.titleOverlayEl = document.createElement('section');
     this.titleOverlayEl.className = 'overlay-backdrop';
     this.titleOverlayEl.innerHTML = `
@@ -359,6 +411,16 @@ export class UIController {
               ).join('')}
             </div>
           </div>
+
+          <div class="setting-block">
+            <div class="setting-label-row">
+              <span class="setting-label">${TEXTS.LABEL_CAMERA_WORK}</span>
+            </div>
+            <div id="title-camera-mode" class="camera-toggle-grid">
+              <button type="button" class="preset-pill" data-camera="dynamic">${TEXTS.CAMERA_DYNAMIC_ON}</button>
+              <button type="button" class="preset-pill" data-camera="fixed">${TEXTS.CAMERA_DYNAMIC_OFF}</button>
+            </div>
+          </div>
         </div>
 
         <div class="controls-guide">
@@ -378,7 +440,7 @@ export class UIController {
     `;
     this.root.appendChild(this.titleOverlayEl);
 
-    // 6. Round Result Banner
+    // 7. Round Result Banner
     this.roundResultWrapEl = document.createElement('div');
     this.roundResultWrapEl.className = 'round-result-wrap hidden';
     this.roundResultWrapEl.innerHTML = `
@@ -392,7 +454,7 @@ export class UIController {
     `;
     this.root.appendChild(this.roundResultWrapEl);
 
-    // 7. Final 10-Challenge Result Screen
+    // 8. Final 10-Challenge Result Screen
     this.finalOverlayEl = document.createElement('section');
     this.finalOverlayEl.className = 'overlay-backdrop hidden';
     this.finalOverlayEl.innerHTML = `
@@ -419,7 +481,7 @@ export class UIController {
     `;
     this.root.appendChild(this.finalOverlayEl);
 
-    // 8. In-Game Settings Modal
+    // 9. In-Game Settings Modal
     this.settingsModalEl = document.createElement('section');
     this.settingsModalEl.className = 'overlay-backdrop hidden';
     this.settingsModalEl.innerHTML = `
@@ -463,6 +525,16 @@ export class UIController {
               ).join('')}
             </div>
           </div>
+
+          <div class="setting-block">
+            <div class="setting-label-row">
+              <span class="setting-label">${TEXTS.LABEL_CAMERA_WORK}</span>
+            </div>
+            <div id="modal-camera-mode" class="camera-toggle-grid">
+              <button type="button" class="preset-pill" data-camera="dynamic">${TEXTS.CAMERA_DYNAMIC_ON}</button>
+              <button type="button" class="preset-pill" data-camera="fixed">${TEXTS.CAMERA_DYNAMIC_OFF}</button>
+            </div>
+          </div>
         </div>
 
         <div class="card-actions">
@@ -481,9 +553,11 @@ export class UIController {
     this.btnSoundEl = this.root.querySelector('#btn-sound-toggle')!;
 
     this.btnClearRouteReadyEl = this.root.querySelector('#btn-clear-route-ready')!;
+    this.btnClearRoutePausedEl = this.root.querySelector('#btn-clear-route-paused')!;
     this.joystickAreaEl = this.root.querySelector('#joystick-area')!;
     this.joystickBaseEl = this.root.querySelector('#joystick-base')!;
     this.joystickKnobEl = this.root.querySelector('#joystick-knob')!;
+    this.btnStopPlayEl = this.root.querySelector('#btn-stop-play')!;
     this.btnShootCircleEl = this.root.querySelector('#btn-shoot-circle')!;
     this.btnShootCompactEl = this.root.querySelector('#btn-shoot-compact')!;
     this.btnClearRoutePlayEl = this.root.querySelector('#btn-clear-route-play')!;
@@ -492,6 +566,7 @@ export class UIController {
     this.titleSpeedSliderEl = this.root.querySelector('#title-speed-slider')!;
     this.titleSpeedReadoutEl = this.root.querySelector('#title-speed-readout')!;
     this.titlePresetBtns = Array.from(this.root.querySelectorAll('#title-speed-presets .preset-pill'));
+    this.titleCameraBtns = Array.from(this.root.querySelectorAll('#title-camera-mode .preset-pill'));
 
     this.roundResultCardEl = this.root.querySelector('#round-result-card')!;
     this.roundHeadlineEl = this.root.querySelector('#round-result-headline')!;
@@ -510,11 +585,16 @@ export class UIController {
     this.modalSpeedSliderEl = this.root.querySelector('#modal-speed-slider')!;
     this.modalSpeedReadoutEl = this.root.querySelector('#modal-speed-readout')!;
     this.modalPresetBtns = Array.from(this.root.querySelectorAll('#modal-speed-presets .preset-pill'));
+    this.modalCameraBtns = Array.from(this.root.querySelectorAll('#modal-camera-mode .preset-pill'));
 
     this.bindEvents();
   }
 
   private bindEvents(): void {
+    const blurActive = () => {
+      (document.activeElement as HTMLElement | null)?.blur();
+    };
+
     // Title screen settings (update live!)
     this.titleCountBtns.forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -532,53 +612,78 @@ export class UIController {
       });
     });
 
+    this.titleCameraBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.actions.onSettingsChange({ cameraDynamicZoom: btn.dataset.camera === 'dynamic' });
+      });
+    });
+
     this.root.querySelector('#btn-start-game')!.addEventListener('click', () => {
-      (document.activeElement as HTMLElement | null)?.blur();
+      blurActive();
       this.actions.onStart();
     });
 
-    // Ready & Play actions
+    // Ready, Paused, & Play actions
     this.root.querySelector('#btn-kickoff')!.addEventListener('click', () => {
-      (document.activeElement as HTMLElement | null)?.blur();
+      blurActive();
       this.actions.onKickoff();
     });
 
+    this.btnStopPlayEl.addEventListener('click', () => {
+      blurActive();
+      this.actions.onPause();
+    });
+
+    this.root.querySelector('#btn-resume-play')!.addEventListener('click', () => {
+      blurActive();
+      this.actions.onResume();
+    });
+
     this.btnClearRouteReadyEl.addEventListener('click', () => {
-      (document.activeElement as HTMLElement | null)?.blur();
+      blurActive();
+      this.actions.onClearRoute();
+    });
+
+    this.btnClearRoutePausedEl.addEventListener('click', () => {
+      blurActive();
       this.actions.onClearRoute();
     });
 
     this.btnClearRoutePlayEl.addEventListener('click', () => {
-      (document.activeElement as HTMLElement | null)?.blur();
+      blurActive();
       this.actions.onClearRoute();
     });
 
     this.btnShootCompactEl.addEventListener('click', () => {
-      (document.activeElement as HTMLElement | null)?.blur();
+      blurActive();
       this.actions.onShoot();
     });
 
     // Round result & Final result actions
     this.btnNextRoundEl.addEventListener('click', () => {
-      (document.activeElement as HTMLElement | null)?.blur();
+      blurActive();
       this.actions.onNextRound();
     });
 
     this.root.querySelector('#btn-play-again')!.addEventListener('click', () => {
+      blurActive();
       this.actions.onPlayAgain();
     });
 
     this.root.querySelector('#btn-change-settings')!.addEventListener('click', () => {
+      blurActive();
       this.actions.onOpenTitle();
     });
 
     // HUD buttons
     this.btnSoundEl.addEventListener('click', () => {
+      blurActive();
       if (!this.lastSnapshot) return;
       this.actions.onSettingsChange({ soundEnabled: !this.lastSnapshot.settings.soundEnabled });
     });
 
     this.root.querySelector('#btn-open-settings')!.addEventListener('click', () => {
+      blurActive();
       if (!this.lastSnapshot) return;
       this.modalDraft = { ...this.lastSnapshot.settings };
       this.settingsModalOpen = true;
@@ -605,18 +710,27 @@ export class UIController {
       });
     });
 
+    this.modalCameraBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.modalDraft.cameraDynamicZoom = btn.dataset.camera === 'dynamic';
+        if (this.lastSnapshot) this.render(this.lastSnapshot);
+      });
+    });
+
     this.root.querySelector('#btn-modal-restart')!.addEventListener('click', () => {
+      blurActive();
       this.settingsModalOpen = false;
       this.actions.onSettingsChange({ ...this.modalDraft }, true);
     });
 
     this.root.querySelector('#btn-modal-close')!.addEventListener('click', () => {
+      blurActive();
       this.settingsModalOpen = false;
-      // Apply speed change cleanly even when closing without restart
       if (this.lastSnapshot) {
         this.actions.onSettingsChange({
           enemySpeedPercent: this.modalDraft.enemySpeedPercent,
           enemyCount: this.modalDraft.enemyCount,
+          cameraDynamicZoom: this.modalDraft.cameraDynamicZoom,
         });
       }
     });
