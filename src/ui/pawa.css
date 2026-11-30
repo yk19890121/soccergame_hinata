@@ -1316,3 +1316,18 @@
   .btn-cutin-pass { grid-column: 1 / -1; }
   .btn-pass-circle { width: 84px; height: 84px; }
 }
+
+
+/* Pass into a blocked lane: still pressable, but clearly dangerous (the enemy will take the ball) */
+.btn-pass-compact.is-risky,
+.btn-pass-circle.is-risky {
+  color: #5a0b1f;
+  background: linear-gradient(180deg, #fff1f3 0%, #ffb3c0 30%, #f5617d 70%, #d1264a 100%);
+  border-color: #8f1530;
+  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.9), 0 5px 0 #6d0f24, 0 10px 18px rgba(0, 30, 80, 0.35);
+}
+
+.btn-cutin-pass.is-risky .btn-cutin-inner {
+  background: linear-gradient(180deg, #ffe0e6 0%, #f5617d 100%);
+  color: #5a0b1f;
+}

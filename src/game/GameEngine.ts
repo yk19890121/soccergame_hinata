@@ -121,6 +121,8 @@ export class GameEngine {
   private passTotal = 1;
   private passLaneOpen = false;
   private passKickTimer = 0;
+  /** True when the pass was thrown into a blocked lane: an enemy on the line will take the ball. */
+  private passCanBeCut = false;
   private carrierVx = 0;
   private carrierVz = 0;
   private readonly defendersGroup = new THREE.Group();
@@ -620,6 +622,7 @@ export class GameEngine {
     this.goalkeeper.actor.setAnimState('idle');
 
     this.ballMode = 'PLAYER';
+    this.passCanBeCut = false;
     this.carrierVx = 0;
     this.carrierVz = 0;
     this.spawnAlly();
@@ -789,6 +792,7 @@ export class GameEngine {
     // 3. Teammate (runs away with the ball) and the ball itself (dribbled by either one, or in flight)
     this.updateAlly(dt);
     this.updateBall(dt, moveX);
+    if (this.phase !== 'PLAYING') return; // the pass was cut
 
     // 4. Update visual aids (route ribbon OR manual shot aim arrow). Only the ball carrier shoots.
     if (this.activeRoute) {
@@ -1042,8 +1046,25 @@ export class GameEngine {
         this.sound.playClick();
         this.emitState();
       } else {
+        const prevX = this.ballX;
+        const prevZ = this.ballZ;
         this.ballX += (dx / dist) * step;
         this.ballZ += (dz / dist) * step;
+        if (this.passCanBeCut) {
+          // Thrown into a blocked lane: like a shot, any enemy the ball runs into takes it (round over)
+          for (const d of this.defenders) {
+            if (
+              segmentCircleIntersect(prevX, prevZ, this.ballX, this.ballZ, d.x, d.z, GAME_CONSTANTS.PASS_BLOCK_RADIUS)
+            ) {
+              d.actor.setAnimState('kick', 1);
+              this.effects.spawnImpactBurst(d.x, d.z, 0xff5252);
+              this.cameraRig.triggerShake(0.3, 0.2);
+              this.ballVisual.setTrailActive(false);
+              this.finishRound('PASS_CUT', d);
+              return;
+            }
+          }
+        }
         const progress = Math.min(1, Math.max(0, 1 - dist / this.passTotal));
         this.ballY = GAME_CONSTANTS.BALL_RADIUS + Math.sin(Math.PI * progress) * 0.7;
       }
@@ -1085,10 +1106,8 @@ export class GameEngine {
   private beginPass(): boolean {
     const ends = this.passEndpoints();
     if (!ends) return false;
-    if (!this.isPassLaneOpen(ends.from, ends.to)) {
-      this.sound.playClick();
-      return false;
-    }
+    // A blocked lane is allowed, but it is a mistake: the pass will be cut (see updateBall)
+    this.passCanBeCut = !this.isPassLaneOpen(ends.from, ends.to);
     const fromPlayer = this.ballMode === 'PLAYER';
     const facing = Math.atan2(ends.to.x - ends.from.x, ends.to.z - ends.from.z);
     this.passTotal = Math.max(1, Math.hypot(ends.to.x - this.ballX, ends.to.z - this.ballZ));
@@ -1586,7 +1605,11 @@ export class GameEngine {
       }
       // Stopped by a defender or the keeper: referee whistle (same as kickoff); other misses keep the "fail" jingle
       const stoppedByPlayer =
-        outcome === 'STOLEN' || outcome === 'STOLEN_GK' || outcome === 'BLOCKED' || outcome === 'SAVED';
+        outcome === 'STOLEN' ||
+        outcome === 'STOLEN_GK' ||
+        outcome === 'BLOCKED' ||
+        outcome === 'SAVED' ||
+        outcome === 'PASS_CUT';
       if (stoppedByPlayer) {
         this.sound.playWhistle();
       } else {

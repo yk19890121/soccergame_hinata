@@ -70,6 +70,7 @@ export const OUTCOME_CUTIN: Record<RoundOutcome, { side: OutcomeSide; chars: Cha
   GOAL: { side: 'goal', chars: ['blue_celebrate', 'blue_ball_wave'] },
   STOLEN: { side: 'red', chars: ['red_slide', 'red_chase', 'red_run'] },
   BLOCKED: { side: 'red', chars: ['red_block', 'red_arms'] },
+  PASS_CUT: { side: 'red', chars: ['red_block', 'red_slide', 'red_arms'] },
   STOLEN_GK: { side: 'yellow', chars: ['gk_proud', 'gk_throw', 'gk_spread'] },
   SAVED: { side: 'yellow', chars: ['gk_dive', 'gk_jump', 'gk_spread'] },
   POST_MISS: { side: 'miss', chars: ['blue_kick'] },

@@ -252,11 +252,11 @@ export class UIController {
         : TEXTS.CUTIN_LANE_CLEAR;
       this.cutInLanePillEl.classList.toggle('is-blocked', cutInLaneBlocked);
       this.cutInLanePillEl.classList.toggle('is-clear', !cutInLaneBlocked);
-      this.btnCutInPassEl.disabled = !passLaneOpen;
-      this.btnCutInPassEl.classList.toggle('is-blocked', !passLaneOpen);
+      // A blocked lane can still be tried, but the enemy on the line will take the ball
+      this.btnCutInPassEl.classList.toggle('is-risky', !passLaneOpen);
       (this.btnCutInPassEl.querySelector('.btn-cutin-inner') as HTMLElement).textContent = passLaneOpen
         ? TEXTS.CUTIN_BTN_PASS
-        : TEXTS.CUTIN_BTN_PASS_BLOCKED;
+        : TEXTS.CUTIN_BTN_PASS_RISKY;
 
       if (wasCutInHidden) {
         if (this.cutInStageTimer !== null) {
@@ -330,12 +330,14 @@ export class UIController {
       const playerHasBall = ballMode === 'PLAYER';
       this.btnShootCircleEl.classList.toggle('hidden', !isTouchLayout || !playerHasBall); // only the player shoots
       this.btnShootCompactEl.classList.toggle('hidden', isTouchLayout || !playerHasBall);
-      const canPass = (ballMode === 'PLAYER' || ballMode === 'ALLY') && passLaneOpen;
+      const canPass = ballMode === 'PLAYER' || ballMode === 'ALLY'; // not while a pass is in flight
+      const risky = canPass && !passLaneOpen;
       this.btnPassCircleEl.classList.toggle('hidden', !isTouchLayout);
       this.btnPassCompactEl.classList.toggle('hidden', isTouchLayout);
       [this.btnPassCircleEl, this.btnPassCompactEl].forEach((btn) => {
         btn.disabled = !canPass;
         btn.classList.toggle('is-blocked', !canPass);
+        btn.classList.toggle('is-risky', risky);
       });
       this.btnClearRoutePlayEl.classList.toggle('hidden', !hasRoute);
       this.btnStopPlayEl.classList.remove('hidden');

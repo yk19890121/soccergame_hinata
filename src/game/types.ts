@@ -17,6 +17,7 @@ export type RoundOutcome =
   | 'GOAL'
   | 'STOLEN'
   | 'STOLEN_GK'
+  | 'PASS_CUT'
   | 'BLOCKED'
   | 'SAVED'
   | 'POST_MISS'

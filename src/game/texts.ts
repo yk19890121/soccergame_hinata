@@ -89,7 +89,7 @@ export const TEXTS = {
   CUTIN_BTN_SHOOT: 'シュートを うつ',
   CUTIN_BTN_WAIT: 'まだ うたない',
   CUTIN_BTN_PASS: 'パスを だす',
-  CUTIN_BTN_PASS_BLOCKED: 'パス できない',
+  CUTIN_BTN_PASS_RISKY: 'パス（きけん！）',
   PASS_LANE_OPEN: 'パスコースが あいてるよ',
   PASS_LANE_BLOCKED: 'パスコースが ふさがってる',
   PLAYING_HINT_ALLY_BALL: 'みかたが ボールを もってるよ。あいたら パス！',
@@ -136,6 +136,11 @@ export const TEXTS = {
     STOLEN: {
       headline: 'とられた！',
       sub: 'てきの いない ほうへ せんを ひいてみよう',
+      isSuccess: false,
+    },
+    PASS_CUT: {
+      headline: 'パスを カットされた！',
+      sub: 'てきが いない コースを えらんで パスしよう',
       isSuccess: false,
     },
     STOLEN_GK: {
