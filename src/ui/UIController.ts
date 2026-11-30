@@ -1,4 +1,4 @@
-import type { EngineSnapshot } from '../game/GameEngine';
+import type { EngineSnapshot, FlashTelopEvent } from '../game/GameEngine';
 import type { GameSettings } from '../game/types';
 import { describeRelativeSpeed, TEXTS } from '../game/texts';
 import { getTitleForScore } from '../game/titles';
@@ -19,10 +19,42 @@ export interface UIActions {
   onSettingsChange: (partial: Partial<GameSettings>, restartSession?: boolean) => void;
 }
 
+const GOAL_SPARKLE_SVG = `
+  <svg class="goal-sparkle-svg" viewBox="0 0 100 100" aria-hidden="true">
+    <polygon
+      points="50,4 58,36 92,16 66,44 96,56 64,58 84,88 54,66 44,96 42,64 12,80 36,54 4,44 38,42 18,14 46,36"
+      fill="#ffcb05"
+      stroke="#071436"
+      stroke-width="3.5"
+      stroke-linejoin="round"
+    />
+    <polygon
+      points="50,18 55,41 76,28 60,46 80,53 59,54 70,74 52,60 46,79 45,58 26,68 41,52 22,46 42,45 31,26 48,41"
+      fill="#ffffff"
+    />
+  </svg>
+`;
+
+const KICKOFF_LINES_SVG = `
+  <svg class="telop-lines-svg telop-lines-kickoff" viewBox="0 0 360 36" preserveAspectRatio="none" aria-hidden="true">
+    <polygon points="8,14 352,2 344,14 0,18" fill="#00e5ff" stroke="#071436" stroke-width="2" stroke-linejoin="round" />
+    <polygon points="96,30 336,20 328,31 88,34" fill="#00e5ff" stroke="#071436" stroke-width="2" stroke-linejoin="round" />
+  </svg>
+`;
+
+const SHOOT_STREAK_SVG = `
+  <svg class="telop-lines-svg telop-lines-shoot" viewBox="0 0 380 44" preserveAspectRatio="none" aria-hidden="true">
+    <polygon points="4,40 240,8 228,22 376,6 206,36 220,20" fill="#00e5ff" stroke="#071436" stroke-width="2" stroke-linejoin="round" />
+  </svg>
+`;
+
 /**
  * Manages all HTML UI overlays strictly in Japanese Hiragana & Katakana
- * with PawaSaka-inspired broadcast scoreboard HUD, slanted outlined telops,
- * and diagonal anime shoot cut-in decision action.
+ * aligned to the 17 reference images:
+ * - Navy / white / electric-cyan / golden-yellow design system
+ * - 2-stage top-left shoot cut-in leaving the central live pitch unobstructed
+ * - 4 exact floating telops (キックオフ！ / シュート！ / ゴール！ / ストップちゅう)
+ * - Compact HUD with responsive de-prioritization on narrow smartphones
  */
 export class UIController {
   private readonly root: HTMLElement;
@@ -38,6 +70,7 @@ export class UIController {
   private lastSnapshot: EngineSnapshot | null = null;
   private lastFlashTelopId = 0;
   private flashHideTimer: number | null = null;
+  private cutInStageTimer: number | null = null;
 
   // Cached DOM references
   private topHudEl!: HTMLElement;
@@ -49,7 +82,7 @@ export class UIController {
   private pausedBadgeWrapEl!: HTMLElement;
 
   private flashTelopWrapEl!: HTMLElement;
-  private flashTelopTextEl!: HTMLElement;
+  private flashTelopContentEl!: HTMLElement;
 
   private shootCutInEl!: HTMLElement;
   private cutInLanePillEl!: HTMLElement;
@@ -81,6 +114,7 @@ export class UIController {
 
   private roundResultWrapEl!: HTMLElement;
   private roundResultCardEl!: HTMLElement;
+  private roundGoalTelopEl!: HTMLElement;
   private roundHeadlineEl!: HTMLElement;
   private roundSubEl!: HTMLElement;
   private btnNextRoundEl!: HTMLButtonElement;
@@ -134,57 +168,78 @@ export class UIController {
       flashTelop,
     } = snapshot;
 
-    // 1. Top Broadcast Scoreboard HUD
+    // 1. Top Compact HUD (de-prioritizes history pips & enemy details on small phones)
     const showHud = phase !== 'TITLE';
     this.topHudEl.classList.toggle('hidden', !showHud);
+    this.topHudEl.classList.toggle('during-cutin', phase === 'SHOOT_CUTIN');
     if (showHud) {
       const displayRound = Math.min(totalRounds, roundIndex + 1);
-      this.hudRoundTextEl.textContent = `${TEXTS.HUD_CHALLENGE_PREFIX} ${displayRound} / ${totalRounds}`;
+      this.hudRoundTextEl.textContent = `${TEXTS.HUD_CHALLENGE_PREFIX} ${displayRound}/${totalRounds}`;
       const goals = records.filter((r) => r.success).length;
       this.hudGoalCountEl.textContent = `${TEXTS.HUD_GOALS_LABEL} ${goals}`;
       this.hudMetaEl.textContent = `${TEXTS.HUD_ENEMIES_PREFIX} ${settings.enemyCount}${TEXTS.UNIT_PEOPLE} ・ ${TEXTS.HUD_SPEED_PREFIX} ${settings.enemySpeedPercent}%`;
       this.btnSoundEl.textContent = settings.soundEnabled
         ? `🔊 ${TEXTS.BTN_SOUND_ON}`
         : `🔇 ${TEXTS.BTN_SOUND_OFF}`;
+      this.btnSoundEl.classList.toggle('is-muted', !settings.soundEnabled);
       this.renderPips(this.hudPipsEl, totalRounds, records, phase === 'FINAL_RESULT' ? -1 : roundIndex);
     }
 
-    // Paused status badge near top center
+    // Calm horizontal "ストップちゅう ||" pill fixed quietly at top-left edge (NO blinking!)
     this.pausedBadgeWrapEl.classList.toggle('hidden', phase !== 'PAUSED');
 
-    // Flash action telop ("キックオフ！！" / "ドライブ シュート！！")
+    // Flash action telops ("キックオフ！" / "シュート！" / "ゴール！") — NO dark backing plate!
     if (flashTelop && flashTelop.id !== this.lastFlashTelopId) {
       this.lastFlashTelopId = flashTelop.id;
-      this.showFlashTelop(flashTelop.text, flashTelop.tone);
+      if (flashTelop.tone !== 'goal') {
+        this.showFlashTelop(flashTelop);
+      } else {
+        // Goal telop is rendered natively inside the goal banner so there is no overlap
+        this.hideFlashTelop();
+      }
     } else if (phase === 'TITLE' || phase === 'READY' || phase === 'PAUSED' || phase === 'SHOOT_CUTIN') {
       this.hideFlashTelop();
     }
 
-    // 2. Shoot Cut-In Action Overlay (PawaSaka diagonal strip!)
+    // 2. Two-Stage Pre-Shot Cut-In Overlay (Top-Left Portrait + Open Central Pitch + Equal Bottom Choices)
     const showCutIn = phase === 'SHOOT_CUTIN';
     const wasCutInHidden = this.shootCutInEl.classList.contains('hidden');
     this.shootCutInEl.classList.toggle('hidden', !showCutIn);
     if (showCutIn) {
       this.cutInLanePillEl.textContent = cutInLaneBlocked
-        ? `⚠ ${TEXTS.CUTIN_LANE_BLOCKED}`
-        : `✨ ${TEXTS.CUTIN_LANE_CLEAR}`;
+        ? TEXTS.CUTIN_LANE_BLOCKED
+        : TEXTS.CUTIN_LANE_CLEAR;
       this.cutInLanePillEl.classList.toggle('is-blocked', cutInLaneBlocked);
       this.cutInLanePillEl.classList.toggle('is-clear', !cutInLaneBlocked);
 
-      // Re-trigger snappy slide-in animation every time the cut-in opens
       if (wasCutInHidden) {
-        this.shootCutInEl.classList.remove('animate-in');
+        if (this.cutInStageTimer !== null) {
+          window.clearTimeout(this.cutInStageTimer);
+        }
+        this.shootCutInEl.classList.remove('stage-entry', 'stage-ready');
         void this.shootCutInEl.offsetWidth;
-        this.shootCutInEl.classList.add('animate-in');
+        // Stage 1: rapid 0.28s slam-in from left with diagonal navy/cyan slash & "シュートチャンス！"
+        this.shootCutInEl.classList.add('stage-entry');
+        // Stage 2: settle cleanly into top-left + bottom 2-choice waiting (unlimited time)
+        this.cutInStageTimer = window.setTimeout(() => {
+          this.shootCutInEl.classList.add('stage-ready');
+          this.cutInStageTimer = null;
+        }, 300);
       }
+    } else if (!wasCutInHidden) {
+      if (this.cutInStageTimer !== null) {
+        window.clearTimeout(this.cutInStageTimer);
+        this.cutInStageTimer = null;
+      }
+      this.shootCutInEl.classList.remove('stage-entry', 'stage-ready');
     }
 
-    // 3. Contextual hint strip
+    // 3. Single-action concise hint pill
     const showHint = phase === 'READY' || phase === 'PLAYING' || phase === 'PAUSED';
     this.hintStripWrapEl.classList.toggle('hidden', !showHint);
     if (phase === 'READY') {
       if (hasRoute) {
-        this.hintStripEl.textContent = `${TEXTS.READY_ROUTE_SET} ${TEXTS.PLAYING_HINT_AIM_GOAL}`;
+        this.hintStripEl.textContent = TEXTS.READY_ROUTE_SET;
         this.hintStripEl.classList.add('route-ready');
       } else {
         this.hintStripEl.textContent = isTouchLayout ? TEXTS.READY_HINT_TOUCH : TEXTS.READY_HINT_PC;
@@ -239,12 +294,14 @@ export class UIController {
       );
     }
 
-    // 8. Round Result telop banner
+    // 8. Round Result (Floating large ゴール！ telop for success; crisp navy card for fail!)
     this.roundResultWrapEl.classList.toggle('hidden', phase !== 'ROUND_RESULT');
     if (phase === 'ROUND_RESULT' && lastOutcome) {
       const copy = TEXTS.OUTCOMES[lastOutcome];
       this.roundResultCardEl.classList.toggle('is-goal', copy.isSuccess);
       this.roundResultCardEl.classList.toggle('is-fail', !copy.isSuccess);
+      this.roundGoalTelopEl.classList.toggle('hidden', !copy.isSuccess);
+      this.roundHeadlineEl.classList.toggle('hidden', copy.isSuccess);
       this.roundHeadlineEl.textContent = copy.headline;
       this.roundSubEl.textContent = copy.sub;
       this.btnNextRoundEl.textContent =
@@ -282,19 +339,27 @@ export class UIController {
     }
   }
 
-  private showFlashTelop(text: string, tone: 'kickoff' | 'shoot'): void {
+  private showFlashTelop(ev: FlashTelopEvent): void {
     if (this.flashHideTimer !== null) {
       window.clearTimeout(this.flashHideTimer);
     }
-    this.flashTelopTextEl.textContent = text;
+    const isKickoff = ev.tone === 'kickoff';
+    const linesSvg = isKickoff ? KICKOFF_LINES_SVG : SHOOT_STREAK_SVG;
+    this.flashTelopContentEl.innerHTML = `
+      <div class="telop-word">${ev.text}</div>
+      ${linesSvg}
+    `;
+
     this.flashTelopWrapEl.classList.remove('hidden', 'tone-kickoff', 'tone-shoot', 'active');
-    this.flashTelopWrapEl.classList.add(tone === 'shoot' ? 'tone-shoot' : 'tone-kickoff');
+    this.flashTelopWrapEl.classList.add(isKickoff ? 'tone-kickoff' : 'tone-shoot');
     void this.flashTelopWrapEl.offsetWidth;
     this.flashTelopWrapEl.classList.add('active');
 
+    // Kickoff exits cleanly in ~0.55s; Shoot flashes crisply at impact (~0.68s)
+    const durationMs = isKickoff ? 580 : 680;
     this.flashHideTimer = window.setTimeout(() => {
       this.hideFlashTelop();
-    }, 1400);
+    }, durationMs);
   }
 
   private hideFlashTelop(): void {
@@ -355,19 +420,20 @@ export class UIController {
   }
 
   private buildDOM(): void {
-    // --- Top section wrapper (Broadcast HUD + Paused badge) ---
+    // --- Top section wrapper (Compact HUD + Calm Edge Stop Badge) ---
     const topStack = document.createElement('div');
+    topStack.className = 'top-stack';
 
-    // 1. Top Broadcast Scoreboard HUD
+    // 1. Top Compact HUD (Left: Challenge & Goal Score, Right: Sound & Settings)
     this.topHudEl = document.createElement('header');
     this.topHudEl.className = 'top-hud hidden';
     this.topHudEl.innerHTML = `
-      <div class="hud-group">
+      <div class="hud-group hud-left">
         <span id="hud-round-text" class="hud-round-text"></span>
         <div id="hud-pips" class="hud-pips" aria-label="10かいの きろく"></div>
         <span id="hud-goal-count" class="hud-goal-count"></span>
       </div>
-      <div class="hud-group">
+      <div class="hud-group hud-right">
         <span id="hud-meta-pill" class="hud-meta-pill"></span>
         <button type="button" id="btn-sound-toggle" class="hud-btn"></button>
         <button type="button" id="btn-open-settings" class="hud-btn">⚙ ${TEXTS.BTN_SETTINGS_SHORT}</button>
@@ -375,61 +441,70 @@ export class UIController {
     `;
     topStack.appendChild(this.topHudEl);
 
-    // Paused status pill right under HUD
+    // Calm horizontal "ストップちゅう ||" pill anchored cleanly at top-left edge (matching ui/03_game_telop_style.webp!)
     this.pausedBadgeWrapEl = document.createElement('div');
     this.pausedBadgeWrapEl.className = 'paused-badge-wrap hidden';
-    this.pausedBadgeWrapEl.innerHTML = `<span class="paused-badge">⏸ ${TEXTS.PAUSED_BADGE}</span>`;
+    this.pausedBadgeWrapEl.innerHTML = `
+      <div id="stop-telop-pill" class="stop-telop-pill" role="status">
+        <span class="stop-telop-gloss" aria-hidden="true"></span>
+        <span class="stop-telop-text">${TEXTS.PAUSED_BADGE}</span>
+        <span class="stop-telop-bars" aria-hidden="true">
+          <span class="stop-bar"></span>
+          <span class="stop-bar"></span>
+        </span>
+      </div>
+    `;
     topStack.appendChild(this.pausedBadgeWrapEl);
 
     this.root.appendChild(topStack);
 
-    // Non-blocking action flash telop (Kickoff / Drive Shoot!)
+    // Floating Kickoff / Shoot telop (zero dark backing plate!)
     this.flashTelopWrapEl = document.createElement('div');
     this.flashTelopWrapEl.id = 'flash-telop-wrap';
     this.flashTelopWrapEl.className = 'flash-telop-wrap hidden';
-    this.flashTelopWrapEl.innerHTML = `
-      <div class="flash-telop-streak"></div>
-      <div id="flash-telop-text" class="arcade-telop flash-telop-text"></div>
-    `;
+    this.flashTelopWrapEl.innerHTML = `<div id="flash-telop-content" class="flash-telop-content"></div>`;
     this.root.appendChild(this.flashTelopWrapEl);
 
-    // --- Shoot Cut-In Action Overlay (PawaSaka diagonal speed-line strip!) ---
+    // --- 2-Stage Shoot Cut-In Overlay (matching ui/02_shoot_decision_layout.webp!) ---
     this.shootCutInEl = document.createElement('section');
     this.shootCutInEl.id = 'shoot-cutin-overlay';
     this.shootCutInEl.className = 'shoot-cutin-overlay hidden';
     this.shootCutInEl.innerHTML = `
-      <div class="cutin-stage">
-        <div class="cutin-telop-row">
-          <div id="cutin-telop-text" class="arcade-telop cutin-telop">${TEXTS.CUTIN_TELOP}</div>
+      <div class="cutin-top-left">
+        <div class="cutin-wedge-bg" aria-hidden="true">
+          <div class="cutin-wedge-cyan"></div>
+          <div class="cutin-wedge-navy"></div>
+          <div class="cutin-wedge-shards"></div>
         </div>
-
-        <div class="cutin-band-frame">
-          <div class="cutin-band">
-            <div class="cutin-speedlines"></div>
-            <div class="cutin-starburst"></div>
-            <div class="cutin-band-content">
-              <div class="cutin-portrait-slot">
-                ${renderCutInPortraitMarkup()}
-              </div>
-              <div class="cutin-info-slot">
-                <div id="cutin-lane-pill" class="cutin-lane-pill"></div>
-              </div>
-            </div>
-          </div>
+        <div class="cutin-portrait-frame">
+          ${renderCutInPortraitMarkup()}
         </div>
+        <div class="cutin-ribbon">
+          <span id="cutin-telop-text" class="cutin-ribbon-text">${TEXTS.CUTIN_TELOP}</span>
+        </div>
+      </div>
 
+      <div class="cutin-bottom-dock">
+        <div class="cutin-lane-row">
+          <div id="cutin-lane-pill" class="cutin-lane-pill"></div>
+        </div>
         <div class="cutin-choices">
-          <button type="button" id="btn-cutin-shoot" class="btn-cutin-shoot">⚽ ${TEXTS.CUTIN_BTN_SHOOT}</button>
-          <button type="button" id="btn-cutin-wait" class="btn-cutin-wait">↩ ${TEXTS.CUTIN_BTN_WAIT}</button>
+          <button type="button" id="btn-cutin-shoot" class="btn-cutin-choice btn-cutin-shoot">
+            <span class="btn-cutin-inner">${TEXTS.CUTIN_BTN_SHOOT}</span>
+          </button>
+          <button type="button" id="btn-cutin-wait" class="btn-cutin-choice btn-cutin-wait">
+            <span class="btn-cutin-inner">${TEXTS.CUTIN_BTN_WAIT}</span>
+          </button>
         </div>
       </div>
     `;
     this.root.appendChild(this.shootCutInEl);
 
-    // --- Bottom section wrapper (Hint strip + Ready bar + Paused bar + Playing controls) ---
+    // --- Bottom section wrapper (Single-Action Hint + Ready bar + Paused bar + Playing controls) ---
     const bottomStack = document.createElement('div');
+    bottomStack.className = 'bottom-stack';
 
-    // 2. Hint strip
+    // 2. Single-action concise hint pill
     this.hintStripWrapEl = document.createElement('div');
     this.hintStripWrapEl.className = 'hint-strip-wrap hidden';
     this.hintStripEl = document.createElement('div');
@@ -478,7 +553,7 @@ export class UIController {
 
     this.root.appendChild(bottomStack);
 
-    // 6. Title & Start Overlay (with PawaSaka diagonal yellow-stripe sports header!)
+    // 6. Title & Start Overlay (Navy + Cyan + Yellow cohesive theme)
     this.titleOverlayEl = document.createElement('section');
     this.titleOverlayEl.className = 'overlay-backdrop';
     this.titleOverlayEl.innerHTML = `
@@ -558,12 +633,15 @@ export class UIController {
     `;
     this.root.appendChild(this.titleOverlayEl);
 
-    // 7. Round Result Banner (PawaSaka slanted arcade telop banner!)
+    // 7. Round Result Banner (Exact floating ゴール！ + sparkle for goal; clean navy card for non-goal)
     this.roundResultWrapEl = document.createElement('div');
     this.roundResultWrapEl.className = 'round-result-wrap hidden';
     this.roundResultWrapEl.innerHTML = `
       <div id="round-result-card" class="round-result-card">
-        <h2 id="round-result-headline" class="arcade-telop result-headline"></h2>
+        <div id="round-goal-telop" class="goal-telop-hero hidden" aria-label="${TEXTS.TELOP_GOAL}">
+          <span class="goal-word-gold">ゴール</span><span class="goal-bang-wrap"><span class="goal-bang-white">！</span>${GOAL_SPARKLE_SVG}</span>
+        </div>
+        <h2 id="round-result-headline" class="result-headline"></h2>
         <p id="round-result-sub" class="result-sub"></p>
         <div class="card-actions">
           <button type="button" id="btn-next-round" class="btn-primary"></button>
@@ -588,7 +666,7 @@ export class UIController {
 
           <div class="title-award-box">
             <div class="title-award-label">${TEXTS.FINAL_TITLE_LABEL}</div>
-            <h2 id="final-title-name" class="arcade-telop title-award-name"></h2>
+            <h2 id="final-title-name" class="title-award-name"></h2>
             <div id="final-stars" class="title-award-stars"></div>
             <p id="final-comment" class="title-award-comment"></p>
           </div>
@@ -678,7 +756,7 @@ export class UIController {
     this.hudGoalCountEl = this.root.querySelector('#hud-goal-count')!;
     this.hudMetaEl = this.root.querySelector('#hud-meta-pill')!;
     this.btnSoundEl = this.root.querySelector('#btn-sound-toggle')!;
-    this.flashTelopTextEl = this.root.querySelector('#flash-telop-text')!;
+    this.flashTelopContentEl = this.root.querySelector('#flash-telop-content')!;
     this.cutInLanePillEl = this.root.querySelector('#cutin-lane-pill')!;
 
     this.btnClearRouteReadyEl = this.root.querySelector('#btn-clear-route-ready')!;
@@ -698,6 +776,7 @@ export class UIController {
     this.titleCameraBtns = Array.from(this.root.querySelectorAll('#title-camera-mode .preset-pill'));
 
     this.roundResultCardEl = this.root.querySelector('#round-result-card')!;
+    this.roundGoalTelopEl = this.root.querySelector('#round-goal-telop')!;
     this.roundHeadlineEl = this.root.querySelector('#round-result-headline')!;
     this.roundSubEl = this.root.querySelector('#round-result-sub')!;
     this.btnNextRoundEl = this.root.querySelector('#btn-next-round')!;

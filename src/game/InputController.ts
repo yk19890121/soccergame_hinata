@@ -359,8 +359,8 @@ export class InputController {
 
     if (isNearGoal && existing && existing.shootPoint) {
       const clampedGoalX = Math.max(
-        -(PITCH.GOAL_HALF_WIDTH - 0.55),
-        Math.min(PITCH.GOAL_HALF_WIDTH - 0.55, worldHit.x)
+        -(PITCH.GOAL_HALF_WIDTH - 0.95),
+        Math.min(PITCH.GOAL_HALF_WIDTH - 0.95, worldHit.x)
       );
       this.callbacks.onRouteChange({
         points: [...existing.points],
@@ -425,11 +425,11 @@ function clampInsidePitch(p: Vec2): Vec2 {
  * for angled approaches, or center when dead-on). Kids can also click inside the goal to override.
  */
 function computeSmartGoalTargetX(shootPoint: Vec2): number {
-  const maxCorner = PITCH.GOAL_HALF_WIDTH - 1.35;
-  // Aim toward the open far corner so shots from either wing naturally beat the goalkeeper
+  const maxCorner = PITCH.GOAL_HALF_WIDTH - 1.05;
+  // Aim toward the open far corner so well-dribbled box shots naturally beat the goalkeeper
   const sideBias =
     Math.abs(shootPoint.x) < 1.2
-      ? 2.8
-      : -Math.sign(shootPoint.x) * Math.min(maxCorner, 2.4 + Math.abs(shootPoint.x) * 0.22);
+      ? 3.8
+      : -Math.sign(shootPoint.x) * Math.min(maxCorner, 3.6 + Math.abs(shootPoint.x) * 0.16);
   return Math.max(-maxCorner, Math.min(maxCorner, sideBias));
 }

@@ -48,12 +48,53 @@ export async function buildPitchVisuals(modelLoader: ModelLoader): Promise<Pitch
 
   const externalStadium = await modelLoader.createInstance('stadium');
   if (externalStadium) {
+    let goalNetObj: THREE.Object3D | null = null;
+    externalStadium.scene.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (mesh.isMesh) {
+        const lowerName = obj.name.toLowerCase();
+        const castsPitchShadow =
+          lowerName.includes('goalframe') ||
+          lowerName.includes('cornerflags') ||
+          lowerName.includes('perimeterboards');
+        mesh.castShadow = castsPitchShadow;
+        mesh.receiveShadow =
+          lowerName.includes('pitchturf') ||
+          lowerName.includes('surroundlawn') ||
+          lowerName.includes('goalframe');
+        if (lowerName.includes('goalnet')) {
+          goalNetObj = mesh;
+        }
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const m of mats) {
+          const std = m as THREE.MeshStandardMaterial;
+          if (std && std.map) {
+            std.map.anisotropy = 4;
+          }
+        }
+      }
+    });
+
     group.add(externalStadium.scene);
+
+    let rippleStrength = 0;
+    const baseNetPosZ = goalNetObj ? (goalNetObj as THREE.Object3D).position.z : 0;
+
     return {
       group,
       groundPlane,
-      update: () => {},
-      triggerNetRipple: () => {},
+      update: (dt: number, elapsed: number) => {
+        if (goalNetObj && rippleStrength > 0.005) {
+          rippleStrength = Math.max(0, rippleStrength - dt * 1.6);
+          const kickZ = Math.sin(elapsed * 26) * 0.14 * rippleStrength;
+          goalNetObj.position.z = baseNetPosZ - Math.abs(kickZ);
+        } else if (goalNetObj && goalNetObj.position.z !== baseNetPosZ) {
+          goalNetObj.position.z = baseNetPosZ;
+        }
+      },
+      triggerNetRipple: () => {
+        rippleStrength = 1.0;
+      },
     };
   }
 

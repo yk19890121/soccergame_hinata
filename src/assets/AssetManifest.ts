@@ -16,6 +16,8 @@ export interface ExternalAssetSpec {
     kick?: string;
     celebrate?: string;
     dive?: string;
+    diveLeft?: string;
+    diveRight?: string;
   };
 }
 
@@ -27,9 +29,9 @@ export interface ExternalAssetSpec {
  */
 export const ASSET_MANIFEST: Record<AssetKey, ExternalAssetSpec> = {
   player: {
-    url: '/models/player.glb',
-    enabled: false,
-    scale: 1.0,
+    url: './models/player.glb',
+    enabled: true,
+    scale: 1.56,
     rotationY: 0,
     clips: {
       idle: 'Idle',
@@ -39,9 +41,9 @@ export const ASSET_MANIFEST: Record<AssetKey, ExternalAssetSpec> = {
     },
   },
   enemy: {
-    url: '/models/enemy.glb',
-    enabled: false,
-    scale: 1.0,
+    url: './models/enemy.glb',
+    enabled: true,
+    scale: 1.56,
     rotationY: 0,
     clips: {
       idle: 'Idle',
@@ -50,36 +52,37 @@ export const ASSET_MANIFEST: Record<AssetKey, ExternalAssetSpec> = {
     },
   },
   goalkeeper: {
-    url: '/models/goalkeeper.glb',
-    enabled: false,
-    scale: 1.0,
+    url: './models/goalkeeper.glb',
+    enabled: true,
+    scale: 1.58,
     rotationY: 0,
     clips: {
       idle: 'Idle',
       run: 'Run',
       dive: 'Dive',
+      diveLeft: 'DiveLeft',
+      diveRight: 'DiveRight',
     },
   },
   ball: {
-    url: '/models/ball.glb',
-    enabled: false,
-    scale: 1.0,
+    url: './models/ball.glb',
+    enabled: true,
+    scale: 1.12,
     rotationY: 0,
   },
   stadium: {
-    url: '/models/stadium.glb',
-    enabled: false,
+    url: './models/stadium.glb',
+    enabled: true,
     scale: 1.0,
     rotationY: 0,
   },
 };
 
 /**
- * Swappable 2D/rendered character close-up portrait shown inside the shoot cut-in strip.
- * Place the custom portrait at public/images/cutin_player.png and flip enabled: true
- * once the character reference artwork is finalized.
+ * Custom striker portrait extracted cleanly from the user's transparent striker artwork
+ * and displayed inside the top-left shoot cut-in strip.
  */
 export const CUTIN_PORTRAIT_ASSET = {
-  url: '/images/cutin_player.png',
-  enabled: false,
+  url: './images/cutin_player.png',
+  enabled: true,
 } as const;

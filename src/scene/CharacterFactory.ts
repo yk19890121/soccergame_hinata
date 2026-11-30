@@ -70,13 +70,18 @@ export class CharacterActor {
     }
 
     // Contact drop shadow on the grass
-    const shadow = createContactShadowMesh(config.role === 'goalkeeper' ? 1.3 : 1.15);
+    const shadow = createContactShadowMesh(config.role === 'goalkeeper' ? 1.35 : 1.15);
     this.root.add(shadow);
 
-    // Bold outlined floating Japanese tag matching reference screenshot style
+    // Overhead tag: big & crystal-clear for both 'じぶん' and 'てき' while staying clean above hair & ball
     const labelSprite = createFloatingTag(config.label, config.role);
-    labelSprite.position.set(0, 3.65, 0);
+    labelSprite.position.set(0, config.role === 'player' ? 4.45 : config.role === 'goalkeeper' ? 4.5 : 4.25, 0);
     this.root.add(labelSprite);
+
+    // Immediately enter Idle pose on glTF rigs so characters never appear frozen in bind pose
+    if (this.mixer && this.actions.size > 0) {
+      this.playExternalClip('idle');
+    }
   }
 
   public setPosition(x: number, z: number): void {
@@ -89,9 +94,10 @@ export class CharacterActor {
 
   public setAnimState(state: CharacterAnimState, speedRatio = 0): void {
     if (state === 'kick') {
-      this.kickTimer = 0.34;
+      this.kickTimer = 0.55;
     }
-    if (this.animState !== state) {
+    const forceRestart = state === 'kick' || state === 'dive_left' || state === 'dive_right';
+    if (this.animState !== state || forceRestart) {
       this.animState = state;
       this.playExternalClip(state);
     }
@@ -121,6 +127,12 @@ export class CharacterActor {
 
     // Phase 2 Blender AnimationMixer update
     if (this.mixer) {
+      if (this.animState === 'run') {
+        const runAction = this.actions.get('run');
+        if (runAction) {
+          runAction.timeScale = 0.8 + Math.max(0.35, Math.min(1.4, this.currentSpeedRatio)) * 0.55;
+        }
+      }
       this.mixer.update(dt);
       return;
     }
@@ -135,7 +147,7 @@ export class CharacterActor {
     p.headGroup.rotation.set(0, 0, 0);
 
     if (this.kickTimer > 0) {
-      const progress = 1 - this.kickTimer / 0.34;
+      const progress = 1 - this.kickTimer / 0.55;
       const swing = Math.sin(progress * Math.PI) * 1.45;
       p.rightLegPivot.rotation.x = -swing;
       p.leftLegPivot.rotation.x = swing * 0.35;
@@ -214,21 +226,29 @@ export class CharacterActor {
 
   private playExternalClip(state: CharacterAnimState): void {
     if (!this.mixer || this.actions.size === 0) return;
-    const keyMap: Record<CharacterAnimState, string> = {
-      idle: 'idle',
-      run: 'run',
-      kick: 'kick',
-      celebrate: 'celebrate',
-      dive_left: 'dive',
-      dive_right: 'dive',
-      sad: 'idle',
-    };
-    const desired = this.actions.get(keyMap[state]) ?? this.actions.get('idle');
+
+    let desired: THREE.AnimationAction | undefined;
+    if (state === 'dive_left') {
+      desired = this.actions.get('diveLeft') ?? this.actions.get('dive');
+    } else if (state === 'dive_right') {
+      desired = this.actions.get('diveRight') ?? this.actions.get('dive');
+    } else if (state === 'sad') {
+      desired = this.actions.get('idle');
+    } else {
+      desired = this.actions.get(state) ?? this.actions.get('idle');
+    }
+
     if (!desired) return;
+    const isOneShot = state === 'kick' || state === 'dive_left' || state === 'dive_right';
+    desired.setLoop(isOneShot ? THREE.LoopOnce : THREE.LoopRepeat, isOneShot ? 1 : Infinity);
+    desired.clampWhenFinished = isOneShot;
+    desired.timeScale = state === 'kick' ? 1.15 : 1.0;
+
+    const fadeSec = isOneShot ? 0.06 : 0.12;
     this.actions.forEach((action) => {
-      if (action !== desired) action.fadeOut(0.15);
+      if (action !== desired) action.fadeOut(fadeSec);
     });
-    desired.reset().fadeIn(0.15).play();
+    desired.reset().fadeIn(fadeSec).play();
   }
 }
 
@@ -543,14 +563,13 @@ function createEnemyDangerRing(): THREE.Mesh {
 
 function createFloatingTag(text: string, role: CharacterRole): THREE.Sprite {
   const canvas = document.createElement('canvas');
-  canvas.width = 340;
-  canvas.height = 104;
+  canvas.width = 440;
+  canvas.height = 136;
   const ctx = canvas.getContext('2d')!;
 
   ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-  // PawaSaka-style glossy rounded badge pill
-  const padX = 24;
+  const padX = role === 'player' ? 24 : 30;
   const padY = 14;
   const w = canvas.width - padX * 2;
   const h = canvas.height - padY * 2;
@@ -570,64 +589,51 @@ function createFloatingTag(text: string, role: CharacterRole): THREE.Sprite {
     ctx.closePath();
   };
 
-  // Drop shadow behind pill
   ctx.save();
-  drawPillPath(padX, padY + 5, w, h, radius);
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.45)';
+  drawPillPath(padX, padY + 6, w, h, radius);
+  ctx.fillStyle = 'rgba(7, 20, 54, 0.45)';
   ctx.fill();
   ctx.restore();
 
-  // Gradient pill fill by role (blue for player, warm yellow/cream for enemies, rich orange-gold for GK)
   const grad = ctx.createLinearGradient(0, padY, 0, padY + h);
   if (role === 'player') {
-    grad.addColorStop(0, '#38bdf8');
-    grad.addColorStop(1, '#0284c7');
+    grad.addColorStop(0, '#0ea5e9');
+    grad.addColorStop(1, '#082f6e');
   } else if (role === 'goalkeeper') {
-    grad.addColorStop(0, '#fb923c');
-    grad.addColorStop(1, '#c2410c');
+    grad.addColorStop(0, '#102454');
+    grad.addColorStop(1, '#071436');
   } else {
-    grad.addColorStop(0, '#fff7d6');
-    grad.addColorStop(1, '#fde047');
+    grad.addColorStop(0, '#ef4444');
+    grad.addColorStop(1, '#b91c1c');
   }
 
   drawPillPath(padX, padY, w, h, radius);
   ctx.fillStyle = grad;
   ctx.fill();
 
-  // Crisp glossy top highlight bar
-  ctx.save();
-  drawPillPath(padX + 8, padY + 4, w - 16, h * 0.42, (h * 0.42) / 2);
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.38)';
-  ctx.fill();
-  ctx.restore();
-
-  // Bold outline around pill
   drawPillPath(padX, padY, w, h, radius);
-  ctx.lineWidth = 7;
-  ctx.strokeStyle = role === 'enemy' ? '#b91c1c' : '#ffffff';
+  ctx.lineWidth = 9;
+  ctx.strokeStyle =
+    role === 'player' ? '#00e5ff' : role === 'goalkeeper' ? '#ffcb05' : '#ffffff';
   ctx.stroke();
 
-  // Bold Hiragana/Katakana label
-  const fontSize = role === 'player' ? 48 : 42;
+  const fontSize = role === 'player' ? 68 : role === 'goalkeeper' ? 54 : 62;
   ctx.font = `900 ${fontSize}px "M PLUS Rounded 1c", "Hiragino Maru Gothic ProN", sans-serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.lineJoin = 'round';
 
-  if (role === 'player') {
+  if (role === 'goalkeeper') {
     ctx.lineWidth = 8;
-    ctx.strokeStyle = '#0c4a6e';
-    ctx.strokeText(text, canvas.width / 2, canvas.height / 2 + 1);
-    ctx.fillStyle = '#ffffff';
-    ctx.fillText(text, canvas.width / 2, canvas.height / 2 + 1);
-  } else if (role === 'goalkeeper') {
-    ctx.lineWidth = 7;
-    ctx.strokeStyle = '#78350f';
-    ctx.strokeText(text, canvas.width / 2, canvas.height / 2 + 1);
-    ctx.fillStyle = '#ffffff';
-    ctx.fillText(text, canvas.width / 2, canvas.height / 2 + 1);
+    ctx.strokeStyle = '#02081a';
+    ctx.strokeText(text, canvas.width / 2, canvas.height / 2 + 2);
+    ctx.fillStyle = '#ffe44d';
+    ctx.fillText(text, canvas.width / 2, canvas.height / 2 + 2);
   } else {
-    ctx.fillStyle = '#7f1d1d';
+    ctx.lineWidth = 10;
+    ctx.strokeStyle = '#071436';
+    ctx.strokeText(text, canvas.width / 2, canvas.height / 2 + 2);
+    ctx.fillStyle = '#ffffff';
     ctx.fillText(text, canvas.width / 2, canvas.height / 2 + 2);
   }
 
@@ -636,11 +642,12 @@ function createFloatingTag(text: string, role: CharacterRole): THREE.Sprite {
   const mat = new THREE.SpriteMaterial({
     map: tex,
     transparent: true,
-    depthTest: false,
+    depthTest: role !== 'player',
+    depthWrite: false,
   });
   const sprite = new THREE.Sprite(mat);
-  const scale = role === 'player' ? 4.8 : 4.2;
+  const scale = role === 'player' ? 5.8 : role === 'goalkeeper' ? 4.9 : 5.0;
   sprite.scale.set(scale, scale * (canvas.height / canvas.width), 1);
-  sprite.renderOrder = 20;
+  sprite.renderOrder = role === 'player' ? 22 : 14;
   return sprite;
 }

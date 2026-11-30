@@ -49,7 +49,7 @@ interface GoalkeeperEntity {
 export interface FlashTelopEvent {
   id: number;
   text: string;
-  tone: 'kickoff' | 'shoot';
+  tone: 'kickoff' | 'shoot' | 'goal';
 }
 
 export interface EngineSnapshot {
@@ -103,6 +103,7 @@ export class GameEngine {
   private playerVx = 0;
   private playerVz = 0;
   private playerFacing = Math.PI; // Facing -Z (toward goal; local +Z is character front)
+  private ballSideBias = 0.44; // Keeps ball visible beside/ahead of player's chibi head (03_player_game_camera)
 
   private ballX = 0;
   private ballY: number = GAME_CONSTANTS.BALL_RADIUS;
@@ -112,12 +113,14 @@ export class GameEngine {
   private ballVz = 0;
   private ballPostHit = false;
   private shotFlightTimer = 0;
+  private kickWindupTimer = 0;
+  private pendingLaunchTarget: Vec2 | null = null;
 
   // Active mouse/touch route & pending pre-shot cut-in state
   private activeRoute: DribbleRoute | null = null;
   private pendingShotTarget: Vec2 | null = null;
   private cutInLaneBlocked = false;
-  private cutInGuardTimer = 0;
+  private cutInOpenedAtMs = 0;
   private flashTelopSeq = 0;
   private flashTelop: FlashTelopEvent | null = null;
 
@@ -227,7 +230,7 @@ export class GameEngine {
         onShootPressed: () => {
           if (this.phase === 'PLAYING') {
             this.requestManualShootCutIn();
-          } else if (this.phase === 'SHOOT_CUTIN' && this.cutInGuardTimer <= 0) {
+          } else if (this.phase === 'SHOOT_CUTIN' && this.isCutInInputReady()) {
             this.confirmCutInShoot();
           }
         },
@@ -236,14 +239,14 @@ export class GameEngine {
             this.kickoff();
           } else if (this.phase === 'PAUSED') {
             this.resumeFromPause();
-          } else if (this.phase === 'SHOOT_CUTIN' && this.cutInGuardTimer <= 0) {
+          } else if (this.phase === 'SHOOT_CUTIN' && this.isCutInInputReady()) {
             this.confirmCutInShoot();
           } else if (this.phase === 'ROUND_RESULT' && this.roundResultGuardTimer <= 0) {
             this.nextRoundOrFinish();
           }
         },
         onTogglePause: () => {
-          if (this.phase === 'SHOOT_CUTIN' && this.cutInGuardTimer <= 0) {
+          if (this.phase === 'SHOOT_CUTIN' && this.isCutInInputReady()) {
             this.cancelCutInToPause();
           } else {
             this.togglePause();
@@ -363,23 +366,26 @@ export class GameEngine {
     }
   }
 
-  /** Called when the user selects "シュートを うつ！" on the cut-in overlay. */
+  private isCutInInputReady(): boolean {
+    return performance.now() - this.cutInOpenedAtMs >= 320;
+  }
+
+  /** Called when the user selects "シュートを うつ" on the cut-in overlay. */
   public confirmCutInShoot(): void {
-    if (this.phase !== 'SHOOT_CUTIN' || !this.pendingShotTarget) return;
+    if (this.phase !== 'SHOOT_CUTIN' || !this.pendingShotTarget || !this.isCutInInputReady()) return;
     this.sound.unlock();
     const target = this.pendingShotTarget;
     this.pendingShotTarget = null;
-    this.triggerFlashTelop(TEXTS.FLASH_SHOOT, 'shoot');
-    this.fireShotToward(target.x, target.z);
+    this.startKickImpactSequence(target.x, target.z);
   }
 
   /**
    * Called when the user selects "まだ うたない" on the cut-in overlay.
    * Behaves identically to pressing Stop: freezes in place so a new dribble line
-   * can be drawn from the current position!
+   * can be drawn from the current position without losing score, round, or position!
    */
   public cancelCutInToPause(): void {
-    if (this.phase !== 'SHOOT_CUTIN') return;
+    if (this.phase !== 'SHOOT_CUTIN' || !this.isCutInInputReady()) return;
     this.pendingShotTarget = null;
     this.enterPausedRedrawState();
   }
@@ -405,6 +411,7 @@ export class GameEngine {
     this.phase = 'PAUSED';
     this.input.clearMovementState();
     // Clear the previous route so drawing/clicking immediately starts fresh from current position
+    // and never immediately re-triggers the previous shoot point upon resuming!
     this.activeRoute = null;
     this.refreshRouteVisual();
     this.routeVisualizer.setManualAim(false, { x: 0, z: 0 }, 0, -1, false);
@@ -418,7 +425,7 @@ export class GameEngine {
     this.emitState();
   }
 
-  private triggerFlashTelop(text: string, tone: 'kickoff' | 'shoot'): void {
+  private triggerFlashTelop(text: string, tone: 'kickoff' | 'shoot' | 'goal'): void {
     this.flashTelop = {
       id: ++this.flashTelopSeq,
       text,
@@ -461,8 +468,8 @@ export class GameEngine {
     const sun = new THREE.DirectionalLight(0xfffbeb, 1.55);
     sun.position.set(22, 46, 26);
     sun.castShadow = true;
-    sun.shadow.mapSize.width = 2048;
-    sun.shadow.mapSize.height = 2048;
+    sun.shadow.mapSize.width = 1024;
+    sun.shadow.mapSize.height = 1024;
     sun.shadow.camera.near = 10;
     sun.shadow.camera.far = 130;
     sun.shadow.camera.left = -36;
@@ -518,6 +525,9 @@ export class GameEngine {
     this.effects.clear();
     this.ballPostHit = false;
     this.shotFlightTimer = 0;
+    this.kickWindupTimer = 0;
+    this.pendingLaunchTarget = null;
+    this.ballSideBias = 0.72;
 
     // Player starts at center circle at the bottom of the half-court facing the goal (-Z)
     this.playerX = GAME_CONSTANTS.PLAYER_START_X;
@@ -529,10 +539,10 @@ export class GameEngine {
     this.playerActor.setFacingAngle(this.playerFacing);
     this.playerActor.setAnimState('idle');
 
-    // Ball rests right in front of the player's feet
-    this.ballX = this.playerX;
+    // Ball rests clearly ahead & beside right cleat so player's chibi head never hides it
+    this.ballX = this.playerX + this.ballSideBias;
     this.ballY = GAME_CONSTANTS.BALL_RADIUS;
-    this.ballZ = this.playerZ - GAME_CONSTANTS.BALL_DRIBBLE_OFFSET;
+    this.ballZ = this.playerZ - (GAME_CONSTANTS.BALL_DRIBBLE_OFFSET + 0.44);
     this.ballVx = 0;
     this.ballVy = 0;
     this.ballVz = 0;
@@ -590,18 +600,15 @@ export class GameEngine {
   private readonly loop = (now: number): void => {
     const rawDt = (now - this.lastFrameTime) / 1000;
     this.lastFrameTime = now;
-    const dt = Math.min(0.05, Math.max(0.001, rawDt));
+    const dt = Math.min(0.1, Math.max(0.001, rawDt));
     this.elapsed += dt;
 
     if (this.roundResultGuardTimer > 0) {
       this.roundResultGuardTimer = Math.max(0, this.roundResultGuardTimer - dt);
     }
-    if (this.cutInGuardTimer > 0) {
-      this.cutInGuardTimer = Math.max(0, this.cutInGuardTimer - dt);
-    }
 
     // Fixed physics substeps for rock-solid collision detection even at high ball speed
-    const subSteps = 3;
+    const subSteps = 4;
     const subDt = dt / subSteps;
     for (let s = 0; s < subSteps; s++) {
       this.stepSimulation(subDt);
@@ -701,11 +708,16 @@ export class GameEngine {
     this.playerActor.setPosition(this.playerX, this.playerZ);
     this.playerActor.setFacingAngle(this.playerFacing);
 
-    // 3. Ball stays smoothly at player's feet in facing direction
+    // 3. Ball stays smoothly ahead & beside kicking cleat so chibi head never hides it (03_player_game_camera)
     const forwardX = Math.sin(this.playerFacing);
     const forwardZ = Math.cos(this.playerFacing);
-    this.ballX = this.playerX + forwardX * GAME_CONSTANTS.BALL_DRIBBLE_OFFSET;
-    this.ballZ = this.playerZ + forwardZ * GAME_CONSTANTS.BALL_DRIBBLE_OFFSET;
+    const rightX = -forwardZ;
+    const rightZ = forwardX;
+    const desiredBias = moveX < -0.35 ? -0.58 : 0.72;
+    this.ballSideBias += (desiredBias - this.ballSideBias) * Math.min(1, dt * 8);
+    const fwdDist = GAME_CONSTANTS.BALL_DRIBBLE_OFFSET + 0.44;
+    this.ballX = this.playerX + forwardX * fwdDist + rightX * this.ballSideBias;
+    this.ballZ = this.playerZ + forwardZ * fwdDist + rightZ * this.ballSideBias;
     this.ballY = GAME_CONSTANTS.BALL_RADIUS;
     this.ballVisual.updatePosition(this.ballX, this.ballY, this.ballZ);
 
@@ -756,9 +768,10 @@ export class GameEngine {
       const distBall = Math.hypot(d.x - this.ballX, d.z - this.ballZ);
       const distPlayer = Math.hypot(d.x - this.playerX, d.z - this.playerZ);
       if (distBall < GAME_CONSTANTS.TACKLE_DISTANCE || distPlayer < GAME_CONSTANTS.PLAYER_RADIUS + GAME_CONSTANTS.ENEMY_RADIUS - 0.12) {
+        d.actor.setAnimState('kick', 1);
         this.effects.spawnImpactBurst(this.ballX, this.ballZ, 0xff5252);
         this.cameraRig.triggerShake(0.32, 0.22);
-        this.finishRound('STOLEN');
+        this.finishRound('STOLEN', d);
         return;
       }
     }
@@ -839,26 +852,27 @@ export class GameEngine {
 
   private updateGoalkeeperTracking(dt: number): void {
     const gk = this.goalkeeper;
-    const speedRatio = 0.55 + (this.settings.enemySpeedPercent / 100) * 0.45;
-    const gkSpeed = 4.2 * speedRatio;
+    const speedRatio = 0.56 + (this.settings.enemySpeedPercent / 100) * 0.44;
+    const gkSpeed = 5.4 * speedRatio;
 
-    // Position proportionally between goal center and ball X so far corners stay rewarding to attack
+    // Smoothly track ball X to guard central angles while leaving well-worked far-post corners open
     const desiredX = Math.max(
-      -GAME_CONSTANTS.GK_MAX_X,
-      Math.min(GAME_CONSTANTS.GK_MAX_X, this.ballX * 0.48)
+      -4.2,
+      Math.min(4.2, this.ballX * 0.54)
     );
     const dx = desiredX - gk.x;
-    if (Math.abs(dx) > 0.1) {
+    if (Math.abs(dx) > 0.08) {
       const step = Math.sign(dx) * Math.min(Math.abs(dx), gkSpeed * dt);
       gk.x += step;
-      gk.actor.setAnimState('run', 0.6);
+      gk.actor.setAnimState('run', 0.72);
     } else {
       gk.actor.setAnimState('idle', 0);
     }
 
-    // Slightly step out if player enters the penalty box
-    const desiredZ = this.ballZ < -12 ? GAME_CONSTANTS.GK_BASE_Z + 0.9 : GAME_CONSTANTS.GK_BASE_Z;
-    gk.z += (desiredZ - gk.z) * Math.min(1, dt * 3.5);
+    // Gentle step-out inside the box (never aggressively rushing out to steal every close dribble)
+    const desiredZ =
+      this.ballZ < -9 ? GAME_CONSTANTS.GK_BASE_Z + 1.0 : GAME_CONSTANTS.GK_BASE_Z;
+    gk.z += (desiredZ - gk.z) * Math.min(1, dt * 3.8);
 
     gk.facing = Math.atan2(this.ballX - gk.x, this.ballZ - gk.z);
     gk.actor.setPosition(gk.x, gk.z);
@@ -869,27 +883,26 @@ export class GameEngine {
     const fx = Math.sin(this.playerFacing);
     const fz = Math.cos(this.playerFacing);
 
-    // If facing toward goal (-Z), project facing ray onto goal line with gentle goal-corner assist
+    // If facing toward goal (-Z), project facing ray onto goal line with responsive corner precision
     if (fz < -0.15) {
       const distZ = Math.max(1.0, this.ballZ - PITCH.GOAL_LINE_Z);
       const rawIntersectX = this.ballX + (fx / -fz) * distZ;
-      // Blend 50% natural aim with 50% goal-seeking so kids can accurately aim left/center/right corners
       const goalClampedX = Math.max(
-        -(PITCH.GOAL_HALF_WIDTH - 0.8),
-        Math.min(PITCH.GOAL_HALF_WIDTH - 0.8, rawIntersectX)
+        -(PITCH.GOAL_HALF_WIDTH - 0.7),
+        Math.min(PITCH.GOAL_HALF_WIDTH - 0.7, rawIntersectX)
       );
-      const assistedX = rawIntersectX * 0.5 + goalClampedX * 0.5;
+      const assistedX = rawIntersectX * 0.65 + goalClampedX * 0.35;
       const dx = assistedX - this.ballX;
       const dz = PITCH.GOAL_LINE_Z - this.ballZ;
       const len = Math.hypot(dx, dz);
       return { x: dx / len, z: dz / len };
     }
 
-    // If running sideways/downward when hitting Shoot, aim toward the open corner away from the keeper
-    const awayFromGk = this.goalkeeper.x >= 0 ? -3.4 : 3.4;
+    // If running sideways/downward when hitting Shoot, aim toward the open far corner away from the keeper
+    const awayFromGk = this.goalkeeper.x >= 0 ? -4.5 : 4.5;
     const targetX = Math.max(
-      -(PITCH.GOAL_HALF_WIDTH - 1.1),
-      Math.min(PITCH.GOAL_HALF_WIDTH - 1.1, awayFromGk + fx * 1.4)
+      -(PITCH.GOAL_HALF_WIDTH - 0.85),
+      Math.min(PITCH.GOAL_HALF_WIDTH - 0.85, awayFromGk + fx * 1.1)
     );
     const dx = targetX - this.ballX;
     const dz = PITCH.GOAL_LINE_Z - this.ballZ;
@@ -910,11 +923,12 @@ export class GameEngine {
       { x: this.ballX, z: this.ballZ },
       { x: targetX, z: targetZ }
     );
-    this.cutInGuardTimer = 0.25;
+    // Input separation guard (matches Stage 1 0.2-0.35s entry) so key-hold or pointer-up bleed cannot confirm/fire
+    this.cutInOpenedAtMs = performance.now();
     this.phase = 'SHOOT_CUTIN';
     this.input.clearMovementState();
 
-    // Face the shot target & freeze everyone cleanly so player can judge the shot lane
+    // Face the shot target & freeze everyone cleanly so player can judge the live shot lane
     const dx = targetX - this.ballX;
     const dz = targetZ - this.ballZ;
     if (Math.hypot(dx, dz) > 0.001) {
@@ -927,7 +941,7 @@ export class GameEngine {
     }
     this.goalkeeper.actor.setAnimState('idle', 0);
 
-    // Show crisp dashed shot preview ribbon on the grass during the cut-in!
+    // Show crisp dashed shot preview arrow from ball to goal during the cut-in (without beacon clutter)!
     this.routeVisualizer.setManualAim(false, { x: 0, z: 0 }, 0, -1, false);
     this.routeVisualizer.setRoute(
       {
@@ -936,14 +950,45 @@ export class GameEngine {
         goalTargetX: Math.max(-PITCH.GOAL_HALF_WIDTH, Math.min(PITCH.GOAL_HALF_WIDTH, targetX)),
       },
       { x: this.playerX, z: this.playerZ },
-      this.cutInLaneBlocked
+      this.cutInLaneBlocked,
+      true
     );
 
     this.sound.playCutIn();
     this.emitState();
   }
 
-  private fireShotToward(targetX: number, targetZ: number): void {
+  /**
+   * Starts the player's Kick animation immediately and launches the ball right at
+   * cleat-to-ball impact (~0.20s into the Kick clip), flashing "シュート！" on impact!
+   */
+  private startKickImpactSequence(targetX: number, targetZ: number): void {
+    const dx = targetX - this.ballX;
+    const dz = targetZ - this.ballZ;
+    if (Math.hypot(dx, dz) < 0.001) return;
+
+    this.playerFacing = Math.atan2(dx, dz);
+    this.playerActor.setFacingAngle(this.playerFacing);
+    this.playerActor.setAnimState('kick', 1);
+
+    this.routeVisualizer.setRoute(null, { x: this.playerX, z: this.playerZ }, false);
+    this.routeVisualizer.setManualAim(false, { x: 0, z: 0 }, 0, -1, false);
+    this.activeRoute = null;
+
+    this.ballVx = 0;
+    this.ballVy = 0;
+    this.ballVz = 0;
+    this.ballPostHit = false;
+    this.shotFlightTimer = 0;
+    this.kickWindupTimer = 0.2;
+    this.pendingLaunchTarget = { x: targetX, z: targetZ };
+    this.goalkeeper.diveState = 'none';
+
+    this.phase = 'SHOT_IN_FLIGHT';
+    this.emitState();
+  }
+
+  private launchShotAtImpact(targetX: number, targetZ: number): void {
     const dx = targetX - this.ballX;
     const dz = targetZ - this.ballZ;
     const len = Math.hypot(dx, dz);
@@ -952,47 +997,45 @@ export class GameEngine {
     const dirX = dx / len;
     const dirZ = dz / len;
 
-    // Face the shot direction & play kick animation
-    this.playerFacing = Math.atan2(dirX, dirZ);
-    this.playerActor.setFacingAngle(this.playerFacing);
-    this.playerActor.setAnimState('kick', 1);
-
     this.ballVx = dirX * GAME_CONSTANTS.SHOT_SPEED;
     this.ballVz = dirZ * GAME_CONSTANTS.SHOT_SPEED;
     // Crisp low-rising arc that stays well beneath the 3.4m crossbar
     const estFlightTime = Math.max(0.25, Math.min(1.6, len / GAME_CONSTANTS.SHOT_SPEED));
     this.ballVy = Math.min(4.6, 2.3 + estFlightTime * 1.45);
 
-    this.ballPostHit = false;
-    this.shotFlightTimer = 0;
     this.ballVisual.setTrailActive(true);
     this.effects.spawnKickBurst(this.ballX, this.ballZ);
     this.sound.playKick();
+    this.triggerFlashTelop(TEXTS.FLASH_SHOOT, 'shoot');
 
-    // Hide guides during shot flight
-    this.routeVisualizer.setRoute(null, { x: this.playerX, z: this.playerZ }, false);
-    this.routeVisualizer.setManualAim(false, { x: 0, z: 0 }, 0, -1, false);
-    this.activeRoute = null;
-
-    // Compute Goalkeeper dive target (fair reaction delay so sharp corner shots score!)
+    // Compute Goalkeeper dive target (balanced reflexes: saves long-range/central shots, fair on close corner shots!)
     const tToGk = (this.goalkeeper.z - this.ballZ) / Math.min(-0.1, this.ballVz);
-    const predictedX =
-      tToGk > 0 ? this.ballX + this.ballVx * tToGk : targetX;
+    const predictedX = tToGk > 0 ? this.ballX + this.ballVx * tToGk : targetX;
     this.goalkeeper.targetX = Math.max(
       -GAME_CONSTANTS.GK_MAX_X,
       Math.min(GAME_CONSTANTS.GK_MAX_X, predictedX)
     );
     this.goalkeeper.reactionDelay = Math.max(
-      0.14,
-      0.28 - (this.settings.enemySpeedPercent / 100) * 0.08
+      0.09,
+      0.18 - (this.settings.enemySpeedPercent / 100) * 0.055
     );
     this.goalkeeper.diveState = 'none';
 
-    this.phase = 'SHOT_IN_FLIGHT';
     this.emitState();
   }
 
   private stepShotInFlight(dt: number): void {
+    // Wait briefly until kicking cleat strikes the ball!
+    if (this.kickWindupTimer > 0) {
+      this.kickWindupTimer -= dt;
+      if (this.kickWindupTimer <= 0 && this.pendingLaunchTarget) {
+        const tgt = this.pendingLaunchTarget;
+        this.pendingLaunchTarget = null;
+        this.launchShotAtImpact(tgt.x, tgt.z);
+      }
+      return;
+    }
+
     this.shotFlightTimer += dt;
 
     // Defenders slow gently after shot is released but remain solid obstacles
@@ -1005,17 +1048,17 @@ export class GameEngine {
       d.actor.setDangerHighlight(0);
     }
 
-    // Goalkeeper reaction & dive toward shot (fair dive speed so corners beat the keeper)
+    // Goalkeeper balanced reaction & diving save toward the shot
     const gk = this.goalkeeper;
     if (gk.reactionDelay > 0) {
       gk.reactionDelay -= dt;
     } else {
-      const speedScale = 0.55 + (this.settings.enemySpeedPercent / 100) * 0.45;
-      const diveSpeed = 4.6 * speedScale;
+      const speedScale = 0.56 + (this.settings.enemySpeedPercent / 100) * 0.44;
+      const diveSpeed = 7.2 * speedScale;
       const dxGk = gk.targetX - gk.x;
-      if (Math.abs(dxGk) > 0.1) {
+      if (Math.abs(dxGk) > 0.08) {
         gk.x += Math.sign(dxGk) * Math.min(Math.abs(dxGk), diveSpeed * dt);
-        if (Math.abs(dxGk) > 0.9 && gk.diveState === 'none') {
+        if (Math.abs(dxGk) > 0.52 && gk.diveState === 'none') {
           gk.diveState = dxGk < 0 ? 'left' : 'right';
           gk.actor.setAnimState(gk.diveState === 'left' ? 'dive_left' : 'dive_right', 1);
         }
@@ -1057,10 +1100,11 @@ export class GameEngine {
           GAME_CONSTANTS.SHOT_BLOCK_RADIUS
         )
       ) {
+        d.actor.setAnimState('kick', 1);
         this.effects.spawnImpactBurst(d.x, d.z, 0xff5252);
         this.cameraRig.triggerShake(0.3, 0.2);
         this.ballVisual.setTrailActive(false);
-        this.finishRound('BLOCKED');
+        this.finishRound('BLOCKED', d);
         return;
       }
     }
@@ -1080,7 +1124,7 @@ export class GameEngine {
       return;
     }
 
-    // 3. Check Goalpost hits (x = ±4.0, z = -24.0)
+    // 3. Check Goalpost hits (x = ±6.2, z = -24.0)
     if (!this.ballPostHit) {
       for (const side of [-1, 1]) {
         const postX = side * PITCH.GOAL_HALF_WIDTH;
@@ -1148,7 +1192,7 @@ export class GameEngine {
     }
   }
 
-  private finishRound(outcome: RoundOutcome): void {
+  private finishRound(outcome: RoundOutcome, activeDefender?: DefenderEntity): void {
     const isGoal = outcome === 'GOAL';
     this.lastOutcome = outcome;
     this.phase = 'ROUND_RESULT';
@@ -1170,11 +1214,14 @@ export class GameEngine {
         d.actor.setAnimState('sad');
         d.actor.setDangerHighlight(0);
       }
+      this.triggerFlashTelop(TEXTS.TELOP_GOAL, 'goal');
       this.sound.playGoal();
     } else {
       this.playerActor.setAnimState('sad');
       for (const d of this.defenders) {
-        d.actor.setAnimState('idle');
+        if (d !== activeDefender) {
+          d.actor.setAnimState('idle');
+        }
         d.actor.setDangerHighlight(0);
       }
       this.sound.playFail();

@@ -24,7 +24,7 @@ export const TEXTS = {
   BTN_CLEAR_LINE: 'せんを けす',
   BTN_CLOSE: 'とじる',
   BTN_APPLY_AND_RESTART: 'この せっていで やりなおす',
-  BTN_SOUND_ON: 'おと あり',
+  BTN_SOUND_ON: 'おと',
   BTN_SOUND_OFF: 'おと なし',
 
   // Settings labels
@@ -46,34 +46,33 @@ export const TEXTS = {
     { percent: 115, label: 'はやい' },
   ] as const,
 
-  // Controls guide (shown cleanly on title screen & subtle HUD)
+  // Controls guide (shown cleanly on title screen)
   CONTROLS_TITLE: 'そうさの しかた',
   CONTROL_PC_MOVE: 'やじるしキー：じぶんを うごかす',
-  CONTROL_PC_SHOOT: 'スペースキー：シュートを うつ',
-  CONTROL_MOUSE_DRAW: 'マウスで せんを ひく：とおる みちを きめて シュート！あぶない ときは「ストップ！」で ひきなおせるよ',
-  CONTROL_TOUCH: 'スマホ：ひだりスティックで うごかして、みぎボタンで シュート＆ストップ！',
+  CONTROL_PC_SHOOT: 'スペースキー：シュートの はんだんへ',
+  CONTROL_MOUSE_DRAW: 'せんを ひく：みちと シュートちてんを かけるよ',
+  CONTROL_TOUCH: 'スマホ：スティックと ボタン、ゆびで せんも かけるよ',
 
-  // Ready / in-game / paused hints
-  READY_TITLE: 'コースを かんがえよう！',
-  READY_HINT_PC: 'せんを ひいてから キックオフ しても いいし、キックオフ してから やじるしキーでも うごかせるよ！',
-  READY_HINT_TOUCH: 'ゆびで せんを ひいてから キックオフ しても いいし、スティックでも うごかせるよ！',
-  READY_ROUTE_SET: 'ルート せってい じゅんび オッケー！ キックオフを おそう！',
-  PLAYING_HINT_MANUAL: 'てきから にげて、スペースキーか ボタンで シュート！ あぶない ときは「ストップ！」',
-  PLAYING_HINT_MANUAL_TOUCH: 'てきから にげて、ボタンで シュート＆ストップ！',
-  PLAYING_HINT_ROUTE: 'せんに そって ドリブルちゅう！ とられそうなら「ストップ！」を おそう！',
-  PLAYING_HINT_AIM_GOAL: 'ゴールを クリックすると ねらう ばしょも かえられるよ！',
+  // Single-action concise hints (one clear action per phase)
+  READY_HINT_PC: 'せんを ひいてみよう',
+  READY_HINT_TOUCH: 'ゆびで せんを ひいてみよう',
+  READY_ROUTE_SET: 'キックオフを おそう',
+  PLAYING_HINT_MANUAL: 'あいてる スペースへ ドリブルしよう',
+  PLAYING_HINT_MANUAL_TOUCH: 'あいてる スペースへ ドリブルしよう',
+  PLAYING_HINT_ROUTE: 'あぶない ときは ストップを おそう',
   PAUSED_BADGE: 'ストップちゅう',
-  PAUSED_HINT_EMPTY: 'いまの ばしょから あたらしい せんを ひけるよ！ きめたら「つづける！」を おそう！',
-  PAUSED_HINT_ROUTE_SET: 'あたらしい コース オッケー！「つづける！」で もういちど はしりだすよ！',
+  PAUSED_HINT_EMPTY: 'ここから せんを ひこう',
+  PAUSED_HINT_ROUTE_SET: 'つづける！を おそう',
 
-  // Shoot Cut-In action & Flash Telops (Power-Pro / PawaSaka arcade style)
-  CUTIN_TELOP: 'シュート チャンス！！',
-  CUTIN_BTN_SHOOT: 'シュートを うつ！',
+  // Shoot Cut-In & 4 Telops (matching ui/02 & ui/03 references!)
+  CUTIN_TELOP: 'シュートチャンス！',
+  CUTIN_BTN_SHOOT: 'シュートを うつ',
   CUTIN_BTN_WAIT: 'まだ うたない',
-  CUTIN_LANE_CLEAR: 'コースが あいてるよ！ いまが チャンス！',
-  CUTIN_LANE_BLOCKED: 'てきが まえに いるよ！ ドリブルで かわそう！',
-  FLASH_KICKOFF: 'キックオフ！！',
-  FLASH_SHOOT: 'ドライブ シュート！！',
+  CUTIN_LANE_CLEAR: 'コースが あいてるよ',
+  CUTIN_LANE_BLOCKED: 'てきが まえに いるよ',
+  FLASH_KICKOFF: 'キックオフ！',
+  FLASH_SHOOT: 'シュート！',
+  TELOP_GOAL: 'ゴール！',
 
   // HUD
   HUD_CHALLENGE_PREFIX: 'チャレンジ',
@@ -86,9 +85,9 @@ export const TEXTS = {
   TAG_PLAYER: 'じぶん',
   TAG_ENEMY_PREFIX: 'てき',
   TAG_GK: 'キーパー',
-  BANNER_LEFT: 'ドリブル チャレンジ！',
-  BANNER_RIGHT: 'めざせ ゴール！',
-  BANNER_SIDE: 'サッカー アリーナ！',
+  BANNER_LEFT: 'がんばれ',
+  BANNER_RIGHT: 'シュート！',
+  BANNER_SIDE: 'ナイス！',
 
   // Final result screen
   FINAL_HEADER: 'けっか はっぴょう！',
@@ -97,46 +96,46 @@ export const TEXTS = {
   FINAL_SETTING_SUMMARY: (count: number, speed: number) =>
     `てき ${count}にん ＋ キーパー1にん ／ てきの スピード ${speed}%`,
 
-  // Round outcome messages
+  // Round outcome messages (distinct labels for steal vs save!)
   OUTCOMES: {
     GOAL: {
-      headline: 'ゴール！！',
-      sub: 'ナイス ドリブル＆シュート！ すごいぞ！',
+      headline: 'ゴール！',
+      sub: 'ナイス コース＆シュート！',
       isSuccess: true,
     },
     STOLEN: {
-      headline: 'てきに とられた！',
-      sub: 'てきの いない ひろい コースへ にげてみよう！',
+      headline: 'とられた！',
+      sub: 'てきの いない ほうへ せんを ひいてみよう',
       isSuccess: false,
     },
     STOLEN_GK: {
-      headline: 'キーパーに とられた！',
-      sub: 'キーパーに ちかづく まえに シュートを うとう！',
+      headline: 'とられた！',
+      sub: 'キーパーの まえで シュートを うとう',
       isSuccess: false,
     },
     BLOCKED: {
       headline: 'てきに あたった！',
-      sub: 'シュートの みちに てきが いないか みてみよう！',
+      sub: 'コースが あいてから シュートしよう',
       isSuccess: false,
     },
     SAVED: {
-      headline: 'キーパーに とめられた！',
-      sub: 'キーパーの とどかない すみを ねらってみよう！',
+      headline: 'とめられた！',
+      sub: 'キーパーの いない すみを ねらおう',
       isSuccess: false,
     },
     POST_MISS: {
       headline: 'ポストに あたった！',
-      sub: 'おしい！ あと すこし うちがわを ねらおう！',
+      sub: 'あと すこし うちがわを ねらおう',
       isSuccess: false,
     },
     OUT_OF_BOUNDS: {
-      headline: 'コートの そとに でた！',
-      sub: 'しろい せんの なかで ドリブル しよう！',
+      headline: 'そとに でた！',
+      sub: 'しろい せんの なかで ドリブルしよう',
       isSuccess: false,
     },
     SHOT_MISSED: {
-      headline: 'ゴールを はずれた！',
-      sub: 'ゴールの ほうを むいて シュート しよう！',
+      headline: 'わくの そと！',
+      sub: 'ゴールの なかを ねらって うとう',
       isSuccess: false,
     },
   } satisfies Record<RoundOutcome, { headline: string; sub: string; isSuccess: boolean }>,

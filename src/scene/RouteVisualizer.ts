@@ -118,7 +118,12 @@ export class RouteVisualizer {
     this.group.add(this.manualAimGroup);
   }
 
-  public setRoute(route: DribbleRoute | null, playerPos: Vec2, laneBlocked: boolean): void {
+  public setRoute(
+    route: DribbleRoute | null,
+    playerPos: Vec2,
+    laneBlocked: boolean,
+    hideBeacon = false
+  ): void {
     // Clean old ribbons
     if (this.routeLineMesh) {
       this.group.remove(this.routeLineMesh);
@@ -140,28 +145,32 @@ export class RouteVisualizer {
     }
 
     // Build smooth ribbon geometry on grass from player through remaining waypoints
-    const pts: Vec2[] = [playerPos, ...route.points];
-    if (pts.length >= 2) {
-      this.routeLineMesh = buildFlatRibbonMesh(pts, 0.48, 0xfacc15);
-      this.group.add(this.routeLineMesh);
+    if (!hideBeacon) {
+      const pts: Vec2[] = [playerPos, ...route.points];
+      if (pts.length >= 2) {
+        this.routeLineMesh = buildFlatRibbonMesh(pts, 0.44, 0xffcb05);
+        this.group.add(this.routeLineMesh);
+      }
     }
 
     if (route.shootPoint) {
-      this.shootPointGroup.visible = true;
+      this.shootPointGroup.visible = !hideBeacon;
       this.shootPointGroup.position.set(route.shootPoint.x, 0, route.shootPoint.z);
 
-      const previewColor = laneBlocked ? 0xff4d4f : 0x38bdf8;
+      const previewColor = laneBlocked ? 0xff4d4f : 0xffffff;
       this.shotPreviewRibbon = buildDashedShotRibbon(
         route.shootPoint,
-        { x: route.goalTargetX, z: PITCH.GOAL_LINE_Z + 0.15 },
-        0.24,
+        { x: route.goalTargetX, z: PITCH.GOAL_LINE_Z + 0.35 },
+        0.26,
         previewColor
       );
       this.group.add(this.shotPreviewRibbon);
 
-      this.goalTargetMarker.position.set(route.goalTargetX, 0.09, PITCH.GOAL_LINE_Z + 0.2);
-      (this.goalTargetMarker.material as THREE.MeshBasicMaterial).color.setHex(previewColor);
-      this.goalTargetMarker.visible = true;
+      this.goalTargetMarker.position.set(route.goalTargetX, 0.09, PITCH.GOAL_LINE_Z + 0.25);
+      (this.goalTargetMarker.material as THREE.MeshBasicMaterial).color.setHex(
+        laneBlocked ? 0xff4d4f : 0x00e5ff
+      );
+      this.goalTargetMarker.visible = !hideBeacon;
     } else {
       this.shootPointGroup.visible = false;
       this.goalTargetMarker.visible = false;
@@ -278,9 +287,9 @@ function buildDashedShotRibbon(
   const indices: number[] = [];
   let vertOffset = 0;
 
-  for (let dist = 0.4; dist < totalLen; dist += stride) {
+  for (let dist = 0.6; dist < Math.max(0.6, totalLen - 1.3); dist += stride) {
     const start = dist;
-    const end = Math.min(totalLen, dist + dashLen);
+    const end = Math.min(totalLen - 1.25, dist + dashLen);
     if (end - start < 0.2) break;
 
     const sx = from.x + ux * start;
@@ -300,6 +309,22 @@ function buildDashedShotRibbon(
     vertOffset += 4;
   }
 
+  // Crisp arrowhead triangle pointing right into the goal target
+  if (totalLen > 1.6) {
+    const baseDist = totalLen - 1.35;
+    const bx = from.x + ux * baseDist;
+    const bz = from.z + uz * baseDist;
+    const tipX = to.x;
+    const tipZ = to.z;
+    const headHW = halfWidth * 3.1;
+    positions.push(
+      bx + px * headHW, 0.105, bz + pz * headHW,
+      bx - px * headHW, 0.105, bz - pz * headHW,
+      tipX, 0.105, tipZ
+    );
+    indices.push(vertOffset, vertOffset + 1, vertOffset + 2);
+  }
+
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setIndex(indices);
@@ -307,7 +332,7 @@ function buildDashedShotRibbon(
   const mat = new THREE.MeshBasicMaterial({
     color: colorHex,
     transparent: true,
-    opacity: 0.9,
+    opacity: 0.94,
     side: THREE.DoubleSide,
     depthWrite: false,
   });
