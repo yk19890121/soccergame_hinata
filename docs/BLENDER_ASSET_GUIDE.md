@@ -20,11 +20,21 @@
 
 | アセットキー | 編集用原本 (`.blend`) | ゲーム用モデル (`.glb`) | スケール | アニメーションクリップ名 (Action / NLA) |
 | --- | --- | --- | --- | --- |
-| `player` | `blender/scenes/player.blend` | `public/models/player.glb` | `1.56` | `Idle`, `Run`, `Kick`, `Celebrate` |
-| `enemy` | `blender/scenes/enemy.blend` | `public/models/enemy.glb` | `1.56` | `Idle`, `Run`, `Kick` |
-| `goalkeeper` | `blender/scenes/goalkeeper.blend` | `public/models/goalkeeper.glb` | `1.58` | `Idle`, `Run`, `Dive`, `DiveLeft`, `DiveRight` |
+| `player` | `blender/scenes/chibi_player.blend` | `public/models/player.glb` | `1.0` | `Idle`, `Run`, `Kick`, `Celebrate`, `Sad`, `Dive`, `DiveLeft`, `DiveRight` |
+| `enemy` | `blender/scenes/chibi_enemy.blend` | `public/models/enemy.glb` | `1.0` | （同上） |
+| `goalkeeper` | `blender/scenes/chibi_goalkeeper.blend` | `public/models/goalkeeper.glb` | `1.0` | （同上） |
 | `ball` | `blender/scenes/ball.blend` | `public/models/ball.glb` | `1.12` | なし（コード側で物理回転） |
 | `stadium` | `blender/scenes/stadium.blend` | `public/models/stadium.glb` | `1.0` | なし（ネット揺れは Three.js 側で連動） |
+
+### キャラクター 3 体（ぷにぷに人形）
+
+`player`（青）・`enemy`（赤）・`goalkeeper`（黄）は **同じ人物モデル＋色違いの服**で、`blender/scripts/build_chibi_characters.py` 1 本から生成します。
+参照のターンアラウンド画像（正面・横・背面・斜め）から寸法を実測し、顔幅を 1.0 とした単位で作っています（スクリプト冒頭のキット表 `KITS` に、キットごとの顔の縦横比・目の位置・髪の厚み・色を持たせています）。
+
+- 浮いた頭・胴・拳・靴（脚なし）。ボーンは `Root / Body / Head / Arm.L / Arm.R / Foot.L / Foot.R` の 7 本
+- 服の色は頂点カラー、陰（AO）も頂点カラーに焼き込み。髪は専用マテリアル＋毛の層（`HairFur`、アルファマスク）
+- 読み込み時の見た目補正（明るさ・影の持ち上げ）は `src/assets/characterLook.ts` で調整できます
+- 確認用ページ: `npm run dev` のあと `/character-lab.html`（`?kits=enemy&anim=Run&t=0.3&tm=neutral` などで絞り込み）
 
 ## 3. ハーフコート 3D 空間の厳密な座標仕様 (`src/game/types.ts`)
 
@@ -49,5 +59,8 @@
 
 ```bash
 blender --background --python blender/scripts/build_stadium.py
+blender --background --python blender/scripts/build_chibi_characters.py   # 3 体まとめて（個別: -- enemy）
 npm run build
 ```
+
+Blender が無い環境では `pip install bpy`（Blender 5.x を Python モジュールとして導入）でも同じスクリプトを実行できます。

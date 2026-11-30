@@ -75,7 +75,7 @@ export class CharacterActor {
 
     // Overhead tag: big & crystal-clear for both 'じぶん' and 'てき' while staying clean above hair & ball
     const labelSprite = createFloatingTag(config.label, config.role);
-    labelSprite.position.set(0, config.role === 'player' ? 4.45 : config.role === 'goalkeeper' ? 4.5 : 4.25, 0);
+    labelSprite.position.set(0, config.role === 'player' ? 4.2 : config.role === 'goalkeeper' ? 4.05 : 3.95, 0);
     this.root.add(labelSprite);
 
     // Immediately enter Idle pose on glTF rigs so characters never appear frozen in bind pose
@@ -233,7 +233,7 @@ export class CharacterActor {
     } else if (state === 'dive_right') {
       desired = this.actions.get('diveRight') ?? this.actions.get('dive');
     } else if (state === 'sad') {
-      desired = this.actions.get('idle');
+      desired = this.actions.get('sad') ?? this.actions.get('idle');
     } else {
       desired = this.actions.get(state) ?? this.actions.get('idle');
     }
