@@ -3,7 +3,7 @@ import type { AssetKey } from '../assets/AssetManifest';
 import { ASSET_MANIFEST } from '../assets/AssetManifest';
 import type { ModelLoader } from '../assets/ModelLoader';
 
-export type CharacterRole = 'player' | 'enemy' | 'goalkeeper';
+export type CharacterRole = 'player' | 'enemy' | 'goalkeeper' | 'ally';
 export type CharacterAnimState = 'idle' | 'run' | 'kick' | 'celebrate' | 'dive_left' | 'dive_right' | 'sad';
 
 export interface CharacterConfig {
@@ -75,7 +75,7 @@ export class CharacterActor {
 
     // Overhead tag: big & crystal-clear for both 'じぶん' and 'てき' while staying clean above hair & ball
     const labelSprite = createFloatingTag(config.label, config.role);
-    labelSprite.position.set(0, config.role === 'player' ? 4.2 : config.role === 'goalkeeper' ? 4.05 : 3.95, 0);
+    labelSprite.position.set(0, config.role === 'player' || config.role === 'ally' ? 4.2 : config.role === 'goalkeeper' ? 4.05 : 3.95, 0);
     this.root.add(labelSprite);
 
     // Immediately enter Idle pose on glTF rigs so characters never appear frozen in bind pose
@@ -263,7 +263,8 @@ export async function createCharacterActor(
   const assetKey: AssetKey = config.role;
   const external = await modelLoader.createInstance(assetKey);
 
-  const selectionRing = config.role === 'player' ? createPlayerSelectionRing() : null;
+  const selectionRing =
+    config.role === 'player' ? createPlayerSelectionRing() : config.role === 'ally' ? createPlayerSelectionRing(true) : null;
   const dangerRing = config.role === 'enemy' ? createEnemyDangerRing() : null;
 
   if (external) {
@@ -433,7 +434,7 @@ function buildProceduralCharacter(config: CharacterConfig): {
 }
 
 function getUniformPalette(role: CharacterRole, variant: number) {
-  if (role === 'player') {
+  if (role === 'player' || role === 'ally') {
     return {
       jerseyColor: 0xf8fafc,
       jerseyHex: '#f8fafc',
@@ -522,7 +523,7 @@ function createContactShadowMesh(radius: number): THREE.Mesh {
   return mesh;
 }
 
-function createPlayerSelectionRing(): THREE.Mesh {
+function createPlayerSelectionRing(ally = false): THREE.Mesh {
   const canvas = document.createElement('canvas');
   canvas.width = 256;
   canvas.height = 256;
@@ -530,10 +531,17 @@ function createPlayerSelectionRing(): THREE.Mesh {
 
   // Translucent disc + bright outer halo matching "YOU" ring in reference screenshot
   const grad = ctx.createRadialGradient(128, 128, 20, 128, 128, 118);
-  grad.addColorStop(0, 'rgba(255, 255, 255, 0.16)');
-  grad.addColorStop(0.8, 'rgba(224, 242, 254, 0.34)');
-  grad.addColorStop(0.92, 'rgba(255, 255, 255, 0.92)');
-  grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+  if (ally) {
+    grad.addColorStop(0, 'rgba(110, 231, 183, 0.18)');
+    grad.addColorStop(0.8, 'rgba(52, 211, 153, 0.36)');
+    grad.addColorStop(0.92, 'rgba(236, 253, 245, 0.95)');
+    grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+  } else {
+    grad.addColorStop(0, 'rgba(255, 255, 255, 0.16)');
+    grad.addColorStop(0.8, 'rgba(224, 242, 254, 0.34)');
+    grad.addColorStop(0.92, 'rgba(255, 255, 255, 0.92)');
+    grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+  }
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 256, 256);
 
@@ -599,6 +607,9 @@ function createFloatingTag(text: string, role: CharacterRole): THREE.Sprite {
   if (role === 'player') {
     grad.addColorStop(0, '#0ea5e9');
     grad.addColorStop(1, '#082f6e');
+  } else if (role === 'ally') {
+    grad.addColorStop(0, '#34d399');
+    grad.addColorStop(1, '#047857');
   } else if (role === 'goalkeeper') {
     grad.addColorStop(0, '#102454');
     grad.addColorStop(1, '#071436');
@@ -614,10 +625,10 @@ function createFloatingTag(text: string, role: CharacterRole): THREE.Sprite {
   drawPillPath(padX, padY, w, h, radius);
   ctx.lineWidth = 9;
   ctx.strokeStyle =
-    role === 'player' ? '#00e5ff' : role === 'goalkeeper' ? '#ffcb05' : '#ffffff';
+    role === 'player' ? '#00e5ff' : role === 'ally' ? '#ecfdf5' : role === 'goalkeeper' ? '#ffcb05' : '#ffffff';
   ctx.stroke();
 
-  const fontSize = role === 'player' ? 68 : role === 'goalkeeper' ? 54 : 62;
+  const fontSize = role === 'player' ? 68 : role === 'ally' ? 62 : role === 'goalkeeper' ? 54 : 62;
   ctx.font = `900 ${fontSize}px "M PLUS Rounded 1c", "Hiragino Maru Gothic ProN", sans-serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -642,12 +653,12 @@ function createFloatingTag(text: string, role: CharacterRole): THREE.Sprite {
   const mat = new THREE.SpriteMaterial({
     map: tex,
     transparent: true,
-    depthTest: role !== 'player',
+    depthTest: role !== 'player' && role !== 'ally',
     depthWrite: false,
   });
   const sprite = new THREE.Sprite(mat);
-  const scale = role === 'player' ? 5.8 : role === 'goalkeeper' ? 4.9 : 5.0;
+  const scale = role === 'player' ? 5.8 : role === 'ally' ? 5.0 : role === 'goalkeeper' ? 4.9 : 5.0;
   sprite.scale.set(scale, scale * (canvas.height / canvas.width), 1);
-  sprite.renderOrder = role === 'player' ? 22 : 14;
+  sprite.renderOrder = role === 'player' || role === 'ally' ? 22 : 14;
   return sprite;
 }

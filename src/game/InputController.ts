@@ -9,6 +9,7 @@ export interface InputCallbacks {
   onRouteChange: (route: DribbleRoute | null) => void;
   onManualOverride: () => void;
   onShootPressed: () => void;
+  onPassPressed: () => void;
   onPrimaryActionPressed: () => void;
   onTogglePause: () => void;
   onUserInteraction: () => void;
@@ -226,6 +227,12 @@ export class InputController {
         }
         this.callbacks.onUserInteraction();
         this.callbacks.onPrimaryActionPressed();
+        return;
+      }
+
+      if (e.code === 'KeyX' && !e.repeat) {
+        this.callbacks.onUserInteraction();
+        this.callbacks.onPassPressed();
         return;
       }
 

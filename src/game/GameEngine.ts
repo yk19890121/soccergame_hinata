@@ -7,6 +7,9 @@ import type { CharacterActor } from '../scene/CharacterFactory';
 import { BallVisual } from '../scene/BallVisual';
 import { RouteVisualizer } from '../scene/RouteVisualizer';
 import { EffectsManager } from '../scene/EffectsManager';
+import { buildForest } from '../scene/ForestBuilder';
+import { PassLineVisual } from '../scene/PassLineVisual';
+import type { Forest } from '../scene/ForestBuilder';
 import { CameraRig } from '../scene/CameraRig';
 import { getFormationPositions } from './formations';
 import { SoundManager } from './SoundManager';
@@ -18,6 +21,7 @@ import {
   PITCH,
 } from './types';
 import type {
+  BallMode,
   DribbleRoute,
   GamePhase,
   GameSettings,
@@ -63,6 +67,21 @@ export interface EngineSnapshot {
   isTouchLayout: boolean;
   cutInLaneBlocked: boolean;
   flashTelop: FlashTelopEvent | null;
+  /** Who has the ball (player / teammate / a pass in flight). */
+  ballMode: BallMode;
+  /** True while a pass between the player and the teammate would get through right now. */
+  passLaneOpen: boolean;
+}
+
+interface AllyEntity {
+  actor: CharacterActor;
+  x: number;
+  z: number;
+  dirX: number;
+  dirZ: number;
+  facing: number;
+  vx: number;
+  vz: number;
 }
 
 export interface EngineListeners {
@@ -88,6 +107,7 @@ export class GameEngine {
   private readonly effects = new EffectsManager();
 
   private pitchVisuals!: PitchVisuals;
+  private forest!: Forest;
   private ballVisual!: BallVisual;
   private input!: InputController;
 
@@ -95,6 +115,14 @@ export class GameEngine {
   private playerActor!: CharacterActor;
   private defenders: DefenderEntity[] = [];
   private goalkeeper!: GoalkeeperEntity;
+  private ally!: AllyEntity;
+  private passLine = new PassLineVisual();
+  private ballMode: BallMode = 'PLAYER';
+  private passTotal = 1;
+  private passLaneOpen = false;
+  private passKickTimer = 0;
+  private carrierVx = 0;
+  private carrierVz = 0;
   private readonly defendersGroup = new THREE.Group();
 
   // Player & Ball Physics State
@@ -175,6 +203,9 @@ export class GameEngine {
     this.pitchVisuals = await buildPitchVisuals(this.modelLoader);
     this.scene.add(this.pitchVisuals.group);
 
+    this.forest = buildForest();
+    this.scene.add(this.forest.group);
+
     this.ballVisual = await BallVisual.create(this.modelLoader);
     this.scene.add(this.ballVisual.group);
 
@@ -199,6 +230,14 @@ export class GameEngine {
       reactionDelay: 0,
       targetX: 0,
     };
+
+    const allyActor = await createCharacterActor(
+      { role: 'ally', label: TEXTS.TAG_ALLY, jerseyNumber: 7 },
+      this.modelLoader
+    );
+    this.scene.add(allyActor.root);
+    this.ally = { actor: allyActor, x: 0, z: 0, dirX: 0, dirZ: -1, facing: 0, vx: 0, vz: 0 };
+    this.scene.add(this.passLine.group);
 
     await this.rebuildDefenders(this.settings.enemyCount);
 
@@ -226,6 +265,9 @@ export class GameEngine {
             this.refreshRouteVisual();
             this.emitState();
           }
+        },
+        onPassPressed: () => {
+          this.requestPass();
         },
         onShootPressed: () => {
           if (this.phase === 'PLAYING') {
@@ -422,6 +464,7 @@ export class GameEngine {
       d.actor.setAnimState('idle', 0);
     }
     this.goalkeeper.actor.setAnimState('idle', 0);
+    this.ally.actor.setAnimState('idle', 0);
     this.emitState();
   }
 
@@ -576,6 +619,11 @@ export class GameEngine {
     this.goalkeeper.actor.setFacingAngle(this.goalkeeper.facing);
     this.goalkeeper.actor.setAnimState('idle');
 
+    this.ballMode = 'PLAYER';
+    this.carrierVx = 0;
+    this.carrierVz = 0;
+    this.spawnAlly();
+
     this.refreshRouteVisual();
     this.routeVisualizer.setManualAim(false, { x: 0, z: 0 }, 0, -1, false);
     this.cameraRig.snapToWide();
@@ -617,12 +665,31 @@ export class GameEngine {
     // Visual & animation updates
     const celebrating = this.phase === 'ROUND_RESULT' && this.lastOutcome === 'GOAL';
     this.pitchVisuals.update(dt, this.elapsed, celebrating);
+    this.forest.update(this.elapsed);
     this.playerActor.update(dt, this.elapsed);
     for (const d of this.defenders) {
       d.actor.update(dt, this.elapsed);
     }
     this.goalkeeper.actor.update(dt, this.elapsed);
+    this.ally.actor.update(dt, this.elapsed);
     this.routeVisualizer.update(this.elapsed);
+
+    // Pass lane: recomputed every frame while a pass is possible; drawn on the grass
+    const passPhase =
+      this.phase === 'READY' || this.phase === 'PLAYING' || this.phase === 'PAUSED' || this.phase === 'SHOOT_CUTIN';
+    const passPossible = passPhase && (this.ballMode === 'PLAYER' || this.ballMode === 'ALLY');
+    if (passPossible) {
+      this.refreshPassLane();
+    } else if (this.passLaneOpen) {
+      this.passLaneOpen = false;
+      this.emitState();
+    }
+    const ends = this.passEndpoints();
+    if (ends && passPossible) {
+      this.passLine.update(ends.from, ends.to, true, this.passLaneOpen, this.elapsed);
+    } else {
+      this.passLine.update({ x: 0, z: 0 }, { x: 0, z: 0 }, false, false, this.elapsed);
+    }
     this.effects.update(dt);
 
     // Dynamic camera work: zooms in smoothly as you approach the goal, pulls back when farther away
@@ -655,6 +722,8 @@ export class GameEngine {
   }
 
   private stepPlaying(dt: number): void {
+    const playerHasBall = this.ballMode === 'PLAYER';
+
     // 1. Determine player movement vector (manual input OR drawn route)
     let moveX = 0;
     let moveZ = 0;
@@ -696,36 +765,36 @@ export class GameEngine {
     this.playerX += this.playerVx * dt;
     this.playerZ += this.playerVz * dt;
 
+    // Without the ball the player is just a runner: stay inside the lines (no out-of-bounds penalty)
+    if (!playerHasBall) {
+      this.playerX = Math.max(-(PITCH.HALF_WIDTH - 0.6), Math.min(PITCH.HALF_WIDTH - 0.6, this.playerX));
+      this.playerZ = Math.max(PITCH.GOAL_LINE_Z + 1.0, Math.min(PITCH.HALFWAY_LINE_Z - 0.6, this.playerZ));
+    }
+
     const moveMag = Math.hypot(moveX, moveZ);
     if (moveMag > 0.05) {
       const desiredFacing = Math.atan2(moveX, moveZ);
       this.playerFacing = lerpAngle(this.playerFacing, desiredFacing, Math.min(1, dt * 15));
       this.playerActor.setAnimState('run', moveMag);
-    } else {
+    } else if (this.kickWindupTimer <= 0 && this.passKickTimer <= 0) {
       this.playerActor.setAnimState('idle', 0);
+    }
+    if (this.passKickTimer > 0) {
+      this.passKickTimer -= dt;
     }
 
     this.playerActor.setPosition(this.playerX, this.playerZ);
     this.playerActor.setFacingAngle(this.playerFacing);
 
-    // 3. Ball stays smoothly ahead & beside kicking cleat so chibi head never hides it (03_player_game_camera)
-    const forwardX = Math.sin(this.playerFacing);
-    const forwardZ = Math.cos(this.playerFacing);
-    const rightX = -forwardZ;
-    const rightZ = forwardX;
-    const desiredBias = moveX < -0.35 ? -0.58 : 0.72;
-    this.ballSideBias += (desiredBias - this.ballSideBias) * Math.min(1, dt * 8);
-    const fwdDist = GAME_CONSTANTS.BALL_DRIBBLE_OFFSET + 0.44;
-    this.ballX = this.playerX + forwardX * fwdDist + rightX * this.ballSideBias;
-    this.ballZ = this.playerZ + forwardZ * fwdDist + rightZ * this.ballSideBias;
-    this.ballY = GAME_CONSTANTS.BALL_RADIUS;
-    this.ballVisual.updatePosition(this.ballX, this.ballY, this.ballZ);
+    // 3. Teammate (runs away with the ball) and the ball itself (dribbled by either one, or in flight)
+    this.updateAlly(dt);
+    this.updateBall(dt, moveX);
 
-    // 4. Update visual aids (route ribbon OR manual shot aim arrow)
+    // 4. Update visual aids (route ribbon OR manual shot aim arrow). Only the ball carrier shoots.
     if (this.activeRoute) {
       this.refreshRouteVisual();
       this.routeVisualizer.setManualAim(false, { x: 0, z: 0 }, 0, -1, false);
-    } else {
+    } else if (this.ballMode === 'PLAYER') {
       const aimDir = this.computeManualShotDirection();
       const targetPt = {
         x: this.ballX + aimDir.x * 26,
@@ -739,19 +808,22 @@ export class GameEngine {
         aimDir.z,
         blocked
       );
+    } else {
+      this.routeVisualizer.setManualAim(false, { x: 0, z: 0 }, 0, -1, false);
     }
 
     // 5. Check if player reached the mouse-placed Shoot Point -> open shoot cut-in decision!
-    if (reachedShootPoint && this.activeRoute && this.activeRoute.shootPoint) {
+    if (reachedShootPoint && this.ballMode === 'PLAYER' && this.activeRoute && this.activeRoute.shootPoint) {
       this.openShootCutIn(this.activeRoute.goalTargetX, PITCH.GOAL_LINE_Z);
       return;
     }
 
-    // 6. Check Out of Bounds while dribbling
+    // 6. Check Out of Bounds while dribbling (only when the player has the ball)
     if (
-      Math.abs(this.playerX) > PITCH.HALF_WIDTH + 0.15 ||
-      this.playerZ > PITCH.HALFWAY_LINE_Z + 0.65 ||
-      this.playerZ < PITCH.GOAL_LINE_Z + 0.15
+      this.ballMode === 'PLAYER' &&
+      (Math.abs(this.playerX) > PITCH.HALF_WIDTH + 0.15 ||
+        this.playerZ > PITCH.HALFWAY_LINE_Z + 0.65 ||
+        this.playerZ < PITCH.GOAL_LINE_Z + 0.15)
     ) {
       this.finishRound('OUT_OF_BOUNDS');
       return;
@@ -763,26 +835,306 @@ export class GameEngine {
     // 8. Update Goalkeeper lateral tracking
     this.updateGoalkeeperTracking(dt);
 
-    // 9. Check if any defender stole the ball
-    for (const d of this.defenders) {
-      const distBall = Math.hypot(d.x - this.ballX, d.z - this.ballZ);
-      const distPlayer = Math.hypot(d.x - this.playerX, d.z - this.playerZ);
-      if (distBall < GAME_CONSTANTS.TACKLE_DISTANCE || distPlayer < GAME_CONSTANTS.PLAYER_RADIUS + GAME_CONSTANTS.ENEMY_RADIUS - 0.12) {
-        d.actor.setAnimState('kick', 1);
-        this.effects.spawnImpactBurst(this.ballX, this.ballZ, 0xff5252);
-        this.cameraRig.triggerShake(0.32, 0.22);
-        this.finishRound('STOLEN', d);
-        return;
+    // 9. Check if any defender stole the ball. The teammate can never lose it: enemies only
+    //    take the ball from the player.
+    if (this.ballMode === 'PLAYER') {
+      for (const d of this.defenders) {
+        const distBall = Math.hypot(d.x - this.ballX, d.z - this.ballZ);
+        const distPlayer = Math.hypot(d.x - this.playerX, d.z - this.playerZ);
+        if (distBall < GAME_CONSTANTS.TACKLE_DISTANCE || distPlayer < GAME_CONSTANTS.PLAYER_RADIUS + GAME_CONSTANTS.ENEMY_RADIUS - 0.12) {
+          d.actor.setAnimState('kick', 1);
+          this.effects.spawnImpactBurst(this.ballX, this.ballZ, 0xff5252);
+          this.cameraRig.triggerShake(0.32, 0.22);
+          this.finishRound('STOLEN', d);
+          return;
+        }
+      }
+
+      // 10. Check if Goalkeeper claimed the ball (player dribbled right into keeper)
+      const gkDist = Math.hypot(this.goalkeeper.x - this.ballX, this.goalkeeper.z - this.ballZ);
+      if (gkDist < GAME_CONSTANTS.GK_TACKLE_DISTANCE) {
+        this.effects.spawnImpactBurst(this.ballX, this.ballZ, 0xfacc15);
+        this.cameraRig.triggerShake(0.28, 0.2);
+        this.finishRound('STOLEN_GK');
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------------------------
+  // Teammate ("みかた") + passing
+  // ------------------------------------------------------------------------------------
+
+  /** Puts the teammate at a random spot that is not on top of the player or the defenders. */
+  private spawnAlly(): void {
+    const a = this.ally;
+    let best = { x: 0, z: 4 };
+    let bestScore = -Infinity;
+    for (let i = 0; i < 40; i++) {
+      const x = (Math.random() * 2 - 1) * 15;
+      const z = -4 + Math.random() * 18;
+      let minEnemy = 99;
+      for (const d of this.defenders) {
+        minEnemy = Math.min(minEnemy, Math.hypot(d.x - x, d.z - z));
+      }
+      const fromPlayer = Math.hypot(x - GAME_CONSTANTS.PLAYER_START_X, z - GAME_CONSTANTS.PLAYER_START_Z);
+      if (minEnemy >= 5.5 && fromPlayer >= 7) {
+        best = { x, z };
+        bestScore = Infinity;
+        break;
+      }
+      const score = Math.min(minEnemy, 5.5) + Math.min(fromPlayer, 7);
+      if (score > bestScore) {
+        bestScore = score;
+        best = { x, z };
+      }
+    }
+    a.x = best.x;
+    a.z = best.z;
+    a.vx = 0;
+    a.vz = 0;
+    a.dirX = 0;
+    a.dirZ = -1;
+    a.facing = Math.atan2(GAME_CONSTANTS.PLAYER_START_X - a.x, GAME_CONSTANTS.PLAYER_START_Z - a.z);
+    a.actor.setPosition(a.x, a.z);
+    a.actor.setFacingAngle(a.facing);
+    a.actor.setAnimState('idle', 0);
+    this.passKickTimer = 0;
+  }
+
+  /**
+   * Picks the direction that keeps the ball-carrying teammate farthest from every enemy (and the
+   * keeper), away from walls and out of the penalty area. Evaluated over 24 candidate headings.
+   */
+  private computeFleeDirection(): { x: number; z: number } {
+    const a = this.ally;
+    const speed = GAME_CONSTANTS.PLAYER_SPEED;
+    const enemySpeed = speed * (this.settings.enemySpeedPercent / 100);
+    const T = 0.85;
+    const minX = -GAME_CONSTANTS.ALLY_MAX_X;
+    const maxX = GAME_CONSTANTS.ALLY_MAX_X;
+    const minZ = GAME_CONSTANTS.ALLY_MIN_Z;
+    const maxZ = GAME_CONSTANTS.ALLY_MAX_Z;
+
+    // Where each enemy will roughly be: it keeps closing in on the ball
+    const chasers = this.defenders.map((d) => {
+      const dx = a.x - d.x;
+      const dz = a.z - d.z;
+      const len = Math.hypot(dx, dz) || 1;
+      const step = Math.min(len, enemySpeed * T * 0.85);
+      return { x: d.x + (dx / len) * step, z: d.z + (dz / len) * step, cx: d.x, cz: d.z };
+    });
+
+    let bestScore = -Infinity;
+    let bestX = a.dirX;
+    let bestZ = a.dirZ;
+    for (let k = 0; k < 24; k++) {
+      const ang = (k / 24) * Math.PI * 2;
+      const dx = Math.sin(ang);
+      const dz = Math.cos(ang);
+      const px = a.x + dx * speed * T;
+      const pz = a.z + dz * speed * T;
+      const cx = Math.max(minX, Math.min(maxX, px));
+      const cz = Math.max(minZ, Math.min(maxZ, pz));
+      const clampPenalty = Math.hypot(px - cx, pz - cz);
+
+      let minDist = 40;
+      for (const c of chasers) {
+        minDist = Math.min(minDist, Math.hypot(cx - c.x, cz - c.z), Math.hypot(cx - c.cx, cz - c.cz) * 0.9);
+      }
+      minDist = Math.min(minDist, Math.hypot(cx - this.goalkeeper.x, cz - this.goalkeeper.z) * 0.8);
+
+      const wallDist = Math.min(maxX - cx, cx - minX, maxZ - cz, cz - minZ);
+      const wallPenalty = wallDist < 4.5 ? (4.5 - wallDist) * 1.5 : 0;
+      const continuity = dx * a.dirX + dz * a.dirZ;
+      const score = minDist - clampPenalty * 3 - wallPenalty + continuity * 1.6;
+      if (score > bestScore) {
+        bestScore = score;
+        bestX = dx;
+        bestZ = dz;
+      }
+    }
+    return { x: bestX, z: bestZ };
+  }
+
+  private updateAlly(dt: number): void {
+    const a = this.ally;
+    const speed = GAME_CONSTANTS.PLAYER_SPEED; // same speed as the player
+    let vx = 0;
+    let vz = 0;
+
+    if (this.ballMode === 'ALLY') {
+      // Run away from the enemies forever. The ball can never be taken from the teammate.
+      const want = this.computeFleeDirection();
+      const turn = Math.min(1, dt * 7);
+      let dx = a.dirX + (want.x - a.dirX) * turn;
+      let dz = a.dirZ + (want.z - a.dirZ) * turn;
+      const len = Math.hypot(dx, dz) || 1;
+      dx /= len;
+      dz /= len;
+      a.dirX = dx;
+      a.dirZ = dz;
+      vx = dx * speed;
+      vz = dz * speed;
+      a.x = Math.max(-GAME_CONSTANTS.ALLY_MAX_X, Math.min(GAME_CONSTANTS.ALLY_MAX_X, a.x + vx * dt));
+      a.z = Math.max(GAME_CONSTANTS.ALLY_MIN_Z, Math.min(GAME_CONSTANTS.ALLY_MAX_Z, a.z + vz * dt));
+      a.facing = lerpAngle(a.facing, Math.atan2(dx, dz), Math.min(1, dt * 12));
+      a.actor.setAnimState('run', 1);
+    } else {
+      // Waiting for the pass (or while the ball is with the player): face the action
+      const tx = this.ballMode === 'PLAYER' ? this.playerX : this.ballX;
+      const tz = this.ballMode === 'PLAYER' ? this.playerZ : this.ballZ;
+      a.facing = lerpAngle(a.facing, Math.atan2(tx - a.x, tz - a.z), Math.min(1, dt * 8));
+      if (this.passKickTimer <= 0) {
+        a.actor.setAnimState('idle', 0);
       }
     }
 
-    // 10. Check if Goalkeeper claimed the ball (player dribbled right into keeper)
-    const gkDist = Math.hypot(this.goalkeeper.x - this.ballX, this.goalkeeper.z - this.ballZ);
-    if (gkDist < GAME_CONSTANTS.GK_TACKLE_DISTANCE) {
-      this.effects.spawnImpactBurst(this.ballX, this.ballZ, 0xfacc15);
-      this.cameraRig.triggerShake(0.28, 0.2);
-      this.finishRound('STOLEN_GK');
+    a.vx = vx;
+    a.vz = vz;
+    a.actor.setPosition(a.x, a.z);
+    a.actor.setFacingAngle(a.facing);
+  }
+
+  /** Moves the ball: dribbled by the carrier, or flying between the two teammates. */
+  private updateBall(dt: number, moveX: number): void {
+    const fwdDist = GAME_CONSTANTS.BALL_DRIBBLE_OFFSET + 0.44;
+
+    if (this.ballMode === 'PLAYER') {
+      // Ball stays smoothly ahead & beside kicking cleat so chibi head never hides it (03_player_game_camera)
+      const forwardX = Math.sin(this.playerFacing);
+      const forwardZ = Math.cos(this.playerFacing);
+      const rightX = -forwardZ;
+      const rightZ = forwardX;
+      const desiredBias = moveX < -0.35 ? -0.58 : 0.72;
+      this.ballSideBias += (desiredBias - this.ballSideBias) * Math.min(1, dt * 8);
+      this.ballX = this.playerX + forwardX * fwdDist + rightX * this.ballSideBias;
+      this.ballZ = this.playerZ + forwardZ * fwdDist + rightZ * this.ballSideBias;
+      this.ballY = GAME_CONSTANTS.BALL_RADIUS;
+      this.carrierVx = this.playerVx;
+      this.carrierVz = this.playerVz;
+    } else if (this.ballMode === 'ALLY') {
+      const a = this.ally;
+      const forwardX = Math.sin(a.facing);
+      const forwardZ = Math.cos(a.facing);
+      this.ballX = a.x + forwardX * fwdDist + -forwardZ * 0.6;
+      this.ballZ = a.z + forwardZ * fwdDist + forwardX * 0.6;
+      this.ballY = GAME_CONSTANTS.BALL_RADIUS;
+      this.carrierVx = a.vx;
+      this.carrierVz = a.vz;
+    } else {
+      // Pass in flight: the ball homes in on the receiver, so a pass that was open always arrives
+      const toAlly = this.ballMode === 'PASS_TO_ALLY';
+      const tx = toAlly ? this.ally.x : this.playerX;
+      const tz = toAlly ? this.ally.z : this.playerZ;
+      const dx = tx - this.ballX;
+      const dz = tz - this.ballZ;
+      const dist = Math.hypot(dx, dz);
+      const step = GAME_CONSTANTS.PASS_SPEED * dt;
+      this.carrierVx = 0;
+      this.carrierVz = 0;
+      if (dist <= Math.max(step, 1.5)) {
+        this.ballMode = toAlly ? 'ALLY' : 'PLAYER';
+        this.ballVisual.setTrailActive(false);
+        this.ballY = GAME_CONSTANTS.BALL_RADIUS;
+        if (!toAlly) {
+          this.ballSideBias = 0.72;
+        }
+        this.sound.playClick();
+        this.emitState();
+      } else {
+        this.ballX += (dx / dist) * step;
+        this.ballZ += (dz / dist) * step;
+        const progress = Math.min(1, Math.max(0, 1 - dist / this.passTotal));
+        this.ballY = GAME_CONSTANTS.BALL_RADIUS + Math.sin(Math.PI * progress) * 0.7;
+      }
     }
+    this.ballVisual.updatePosition(this.ballX, this.ballY, this.ballZ);
+  }
+
+  /** Pass endpoints: from the current ball carrier to the other teammate. */
+  private passEndpoints(): { from: Vec2; to: Vec2 } | null {
+    if (this.ballMode === 'PLAYER') {
+      return { from: { x: this.playerX, z: this.playerZ }, to: { x: this.ally.x, z: this.ally.z } };
+    }
+    if (this.ballMode === 'ALLY') {
+      return { from: { x: this.ally.x, z: this.ally.z }, to: { x: this.playerX, z: this.playerZ } };
+    }
+    return null;
+  }
+
+  /** A pass gets through when no enemy (or the keeper) is standing on the line between the two. */
+  private isPassLaneOpen(from: Vec2, to: Vec2): boolean {
+    const r = GAME_CONSTANTS.PASS_BLOCK_RADIUS;
+    for (const d of this.defenders) {
+      if (segmentCircleIntersect(from.x, from.z, to.x, to.z, d.x, d.z, r)) return false;
+    }
+    return !segmentCircleIntersect(from.x, from.z, to.x, to.z, this.goalkeeper.x, this.goalkeeper.z, r);
+  }
+
+  /** Recomputes the lane state every frame; tells the UI when it flips. */
+  private refreshPassLane(): void {
+    const ends = this.passEndpoints();
+    const open = ends ? this.isPassLaneOpen(ends.from, ends.to) : false;
+    if (open !== this.passLaneOpen) {
+      this.passLaneOpen = open;
+      this.emitState();
+    }
+  }
+
+  /** Starts a pass from whoever has the ball (needs an open lane). Returns true when the ball left. */
+  private beginPass(): boolean {
+    const ends = this.passEndpoints();
+    if (!ends) return false;
+    if (!this.isPassLaneOpen(ends.from, ends.to)) {
+      this.sound.playClick();
+      return false;
+    }
+    const fromPlayer = this.ballMode === 'PLAYER';
+    const facing = Math.atan2(ends.to.x - ends.from.x, ends.to.z - ends.from.z);
+    this.passTotal = Math.max(1, Math.hypot(ends.to.x - this.ballX, ends.to.z - this.ballZ));
+    this.passKickTimer = 0.45;
+    if (fromPlayer) {
+      this.playerFacing = facing;
+      this.playerActor.setFacingAngle(facing);
+      this.playerActor.setAnimState('kick', 1);
+      this.activeRoute = null;
+      this.refreshRouteVisual();
+      this.routeVisualizer.setManualAim(false, { x: 0, z: 0 }, 0, -1, false);
+    } else {
+      this.ally.facing = facing;
+      this.ally.actor.setFacingAngle(facing);
+      this.ally.actor.setAnimState('kick', 1);
+      this.ally.dirX = Math.sin(facing);
+      this.ally.dirZ = Math.cos(facing);
+    }
+    this.ballMode = fromPlayer ? 'PASS_TO_ALLY' : 'PASS_TO_PLAYER';
+    this.ballVisual.setTrailActive(true);
+    this.effects.spawnKickBurst(this.ballX, this.ballZ);
+    this.sound.playKick();
+    this.triggerFlashTelop(TEXTS.FLASH_PASS, 'shoot');
+    this.emitState();
+    return true;
+  }
+
+  /** Pass button / key. Works during play and from the shoot cut-in. */
+  public requestPass(): void {
+    if (this.phase === 'PLAYING') {
+      this.sound.unlock();
+      this.beginPass();
+    } else if (this.phase === 'SHOOT_CUTIN' && this.isCutInInputReady()) {
+      this.confirmCutInPass();
+    }
+  }
+
+  /** "パスを だす" on the shoot cut-in: gives the ball to the teammate and resumes play. */
+  public confirmCutInPass(): void {
+    if (this.phase !== 'SHOOT_CUTIN' || !this.isCutInInputReady()) return;
+    this.sound.unlock();
+    if (!this.beginPass()) return;
+    this.pendingShotTarget = null;
+    this.routeVisualizer.setRoute(null, { x: this.playerX, z: this.playerZ }, false);
+    this.phase = 'PLAYING';
+    this.emitState();
   }
 
   private updateDefenders(dt: number): void {
@@ -796,9 +1148,10 @@ export class GameEngine {
       const dzBall = this.ballZ - d.z;
       const distToBall = Math.hypot(dxBall, dzBall);
 
-      const leadFactor = Math.min(0.22, distToBall * 0.012);
-      const targetX = this.ballX + this.playerVx * leadFactor;
-      const targetZ = this.ballZ + this.playerVz * leadFactor;
+      // Only a whisper of anticipation (the old, stronger lead made cut-backs useless)
+      const leadFactor = Math.min(0.1, distToBall * 0.006);
+      const targetX = this.ballX + this.carrierVx * leadFactor;
+      const targetZ = this.ballZ + this.carrierVz * leadFactor;
 
       let dirX = targetX - d.x;
       let dirZ = targetZ - d.z;
@@ -833,12 +1186,16 @@ export class GameEngine {
         dirZ /= finalLen;
       }
 
-      d.vx = dirX * enemySpeed;
-      d.vz = dirZ * enemySpeed;
+      // Small inertia: velocity eases toward the desired velocity instead of snapping to it, so a quick
+      // change of direction (cut-back) leaves the defender a beat behind.
+      const ease = Math.min(1, dt * GAME_CONSTANTS.ENEMY_INERTIA_RATE);
+      d.vx += (dirX * enemySpeed - d.vx) * ease;
+      d.vz += (dirZ * enemySpeed - d.vz) * ease;
       d.x = Math.max(-(PITCH.HALF_WIDTH - 0.5), Math.min(PITCH.HALF_WIDTH - 0.5, d.x + d.vx * dt));
       d.z = Math.max(PITCH.GOAL_LINE_Z + 1.0, Math.min(PITCH.HALFWAY_LINE_Z - 0.5, d.z + d.vz * dt));
 
-      const desiredFacing = Math.atan2(dirX, dirZ);
+      const velMag = Math.hypot(d.vx, d.vz);
+      const desiredFacing = velMag > 0.6 ? Math.atan2(d.vx, d.vz) : Math.atan2(dirX, dirZ);
       d.facing = lerpAngle(d.facing, desiredFacing, Math.min(1, dt * 12));
       d.actor.setPosition(d.x, d.z);
       d.actor.setFacingAngle(d.facing);
@@ -911,6 +1268,7 @@ export class GameEngine {
   }
 
   private requestManualShootCutIn(): void {
+    if (this.ballMode !== 'PLAYER') return; // only the player shoots (the teammate never does)
     const dir = this.computeManualShotDirection();
     const targetX =
       this.ballX + dir.x * Math.max(4, (this.ballZ - PITCH.GOAL_LINE_Z) / Math.max(0.2, -dir.z));
@@ -1214,17 +1572,26 @@ export class GameEngine {
         d.actor.setAnimState('sad');
         d.actor.setDangerHighlight(0);
       }
+      this.ally.actor.setAnimState('celebrate');
       this.triggerFlashTelop(TEXTS.TELOP_GOAL, 'goal');
-      this.sound.playGoal();
+      this.sound.playWhistle(); // goal: same referee whistle as kickoff
     } else {
       this.playerActor.setAnimState('sad');
+      this.ally.actor.setAnimState('idle', 0);
       for (const d of this.defenders) {
         if (d !== activeDefender) {
           d.actor.setAnimState('idle');
         }
         d.actor.setDangerHighlight(0);
       }
-      this.sound.playFail();
+      // Stopped by a defender or the keeper: referee whistle (same as kickoff); other misses keep the "fail" jingle
+      const stoppedByPlayer =
+        outcome === 'STOLEN' || outcome === 'STOLEN_GK' || outcome === 'BLOCKED' || outcome === 'SAVED';
+      if (stoppedByPlayer) {
+        this.sound.playWhistle();
+      } else {
+        this.sound.playFail();
+      }
     }
 
     this.emitState();
@@ -1282,6 +1649,8 @@ export class GameEngine {
       isTouchLayout: this.isTouchLayout,
       cutInLaneBlocked: this.cutInLaneBlocked,
       flashTelop: this.flashTelop,
+      ballMode: this.ballMode,
+      passLaneOpen: this.passLaneOpen,
     });
   }
 }

@@ -53,6 +53,11 @@ export async function buildPitchVisuals(modelLoader: ModelLoader): Promise<Pitch
       const mesh = obj as THREE.Mesh;
       if (mesh.isMesh) {
         const lowerName = obj.name.toLowerCase();
+        // The old baked "pile of spheres" trees are replaced by the procedural forest (ForestBuilder).
+        if (lowerName.includes('backgroundtrees')) {
+          obj.visible = false;
+          return;
+        }
         const castsPitchShadow =
           lowerName.includes('goalframe') ||
           lowerName.includes('cornerflags') ||

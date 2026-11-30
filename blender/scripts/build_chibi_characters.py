@@ -76,6 +76,9 @@ KITS = {
     ),
 }
 
+# The teammate ("みかた") wears the player's blue kit; black hair tells them apart.
+KITS["ally"] = {**KITS["player"], "hair": "#2A2321"}
+
 
 # --------------------------------------------------------------------------------------
 # Helpers

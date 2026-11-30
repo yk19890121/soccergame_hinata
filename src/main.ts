@@ -1,4 +1,5 @@
 import './style.css';
+import './ui/pawa.css';
 import { GameEngine } from './game/GameEngine';
 import { UIController } from './ui/UIController';
 
@@ -25,6 +26,8 @@ async function bootstrap(): Promise<void> {
     onResume: () => engine.resumeFromPause(),
     onCutInShoot: () => engine.confirmCutInShoot(),
     onCutInWait: () => engine.cancelCutInToPause(),
+    onCutInPass: () => engine.confirmCutInPass(),
+    onPass: () => engine.requestPass(),
     onClearRoute: () => engine.clearDrawnRoute(),
     onShoot: () => engine.triggerManualShoot(),
     onNextRound: () => engine.nextRoundOrFinish(),
@@ -33,6 +36,12 @@ async function bootstrap(): Promise<void> {
     onSettingsChange: (partial, restartSession) =>
       engine.updateSettings(partial, restartSession ?? false),
   });
+
+  if (import.meta.env.DEV) {
+    // Dev-only hook used to preview overlays (e.g. every round-result cut-in) from the console / tests.
+    (window as unknown as { __ui?: UIController }).__ui = ui;
+    (window as unknown as { __engine?: GameEngine }).__engine = engine;
+  }
 
   await engine.init();
 

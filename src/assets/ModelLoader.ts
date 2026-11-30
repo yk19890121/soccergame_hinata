@@ -45,7 +45,7 @@ export class ModelLoader {
         obj.receiveShadow = true;
       }
     });
-    if (key === 'player' || key === 'enemy' || key === 'goalkeeper') {
+    if (key === 'player' || key === 'enemy' || key === 'goalkeeper' || key === 'ally') {
       applyCharacterLook(cloned);
     }
 

@@ -1,8 +1,10 @@
 import type { EngineSnapshot, FlashTelopEvent } from '../game/GameEngine';
-import type { GameSettings } from '../game/types';
+import type { GamePhase, GameSettings } from '../game/types';
 import { describeRelativeSpeed, TEXTS } from '../game/texts';
 import { getTitleForScore } from '../game/titles';
-import { renderCutInPortraitMarkup } from './CutInPortrait';
+import { charImg, charUrl as charUrlOf, pickOutcomeCutin, preloadCharImages } from '../assets/charImages';
+import type { CharKey, OutcomeSide } from '../assets/charImages';
+import { settingsBlocksMarkup, titleScreenMarkup } from './menuMarkup';
 
 export interface UIActions {
   onStart: () => void;
@@ -11,6 +13,8 @@ export interface UIActions {
   onResume: () => void;
   onCutInShoot: () => void;
   onCutInWait: () => void;
+  onCutInPass: () => void;
+  onPass: () => void;
   onClearRoute: () => void;
   onShoot: () => void;
   onNextRound: () => void;
@@ -78,7 +82,23 @@ export class UIController {
   private hudPipsEl!: HTMLElement;
   private hudGoalCountEl!: HTMLElement;
   private hudMetaEl!: HTMLElement;
-  private btnSoundEl!: HTMLButtonElement;
+  private soundBtns: HTMLButtonElement[] = [];
+
+  private sideLeftEl!: HTMLElement;
+  private sideRightEl!: HTMLElement;
+  private spRoundNowEl!: HTMLElement;
+  private spRoundTotalEl!: HTMLElement;
+  private spPipsEl!: HTMLElement;
+  private spGoalCountEl!: HTMLElement;
+  private spEnemyCountEl!: HTMLElement;
+  private spGaugeFillEl!: HTMLElement;
+  private spSpeedValEl!: HTMLElement;
+
+  private menuHintEl!: HTMLElement;
+  private rrCharEl!: HTMLImageElement;
+  private finalCharLeftEl!: HTMLImageElement;
+  private finalCharRightEl!: HTMLImageElement;
+  private lastPhase: GamePhase | null = null;
   private pausedBadgeWrapEl!: HTMLElement;
 
   private flashTelopWrapEl!: HTMLElement;
@@ -103,6 +123,9 @@ export class UIController {
   private btnStopPlayEl!: HTMLButtonElement;
   private btnShootCircleEl!: HTMLButtonElement;
   private btnShootCompactEl!: HTMLButtonElement;
+  private btnPassCompactEl!: HTMLButtonElement;
+  private btnPassCircleEl!: HTMLButtonElement;
+  private btnCutInPassEl!: HTMLButtonElement;
   private btnClearRoutePlayEl!: HTMLButtonElement;
 
   private titleOverlayEl!: HTMLElement;
@@ -138,6 +161,7 @@ export class UIController {
   constructor(root: HTMLElement, actions: UIActions) {
     this.root = root;
     this.actions = actions;
+    preloadCharImages();
     this.buildDOM();
   }
 
@@ -166,6 +190,8 @@ export class UIController {
       isTouchLayout,
       cutInLaneBlocked,
       flashTelop,
+      ballMode,
+      passLaneOpen,
     } = snapshot;
 
     // 1. Top Compact HUD (de-prioritizes history pips & enemy details on small phones)
@@ -178,12 +204,27 @@ export class UIController {
       const goals = records.filter((r) => r.success).length;
       this.hudGoalCountEl.textContent = `${TEXTS.HUD_GOALS_LABEL} ${goals}`;
       this.hudMetaEl.textContent = `${TEXTS.HUD_ENEMIES_PREFIX} ${settings.enemyCount}${TEXTS.UNIT_PEOPLE} ・ ${TEXTS.HUD_SPEED_PREFIX} ${settings.enemySpeedPercent}%`;
-      this.btnSoundEl.textContent = settings.soundEnabled
-        ? `🔊 ${TEXTS.BTN_SOUND_ON}`
-        : `🔇 ${TEXTS.BTN_SOUND_OFF}`;
-      this.btnSoundEl.classList.toggle('is-muted', !settings.soundEnabled);
+      const soundLabel = settings.soundEnabled ? `🔊 ${TEXTS.BTN_SOUND_ON}` : `🔇 ${TEXTS.BTN_SOUND_OFF}`;
+      this.soundBtns.forEach((btn) => {
+        btn.textContent = soundLabel;
+        btn.classList.toggle('is-muted', !settings.soundEnabled);
+      });
       this.renderPips(this.hudPipsEl, totalRounds, records, phase === 'FINAL_RESULT' ? -1 : roundIndex);
+
+      // Big side panels (shown instead of the compact banner on wide screens via CSS)
+      this.spRoundNowEl.textContent = String(displayRound);
+      this.spRoundTotalEl.textContent = `/${totalRounds}`;
+      this.spGoalCountEl.textContent = String(goals);
+      this.spEnemyCountEl.textContent = String(settings.enemyCount);
+      this.spSpeedValEl.textContent = `${settings.enemySpeedPercent}%`;
+      this.spGaugeFillEl.style.width = `${Math.round(((settings.enemySpeedPercent - 50) / 80) * 100)}%`;
+      this.renderPips(this.spPipsEl, totalRounds, records, phase === 'FINAL_RESULT' ? -1 : roundIndex);
     }
+    const showPanels = showHud && phase !== 'FINAL_RESULT';
+    this.sideLeftEl.classList.toggle('hidden', !showPanels);
+    this.sideRightEl.classList.toggle('hidden', !showPanels);
+    this.sideLeftEl.classList.toggle('during-cutin', phase === 'SHOOT_CUTIN');
+    this.topHudEl.classList.toggle('hidden', !showHud || phase === 'FINAL_RESULT');
 
     // Calm horizontal "ストップちゅう ||" pill fixed quietly at top-left edge (NO blinking!)
     this.pausedBadgeWrapEl.classList.toggle('hidden', phase !== 'PAUSED');
@@ -211,6 +252,11 @@ export class UIController {
         : TEXTS.CUTIN_LANE_CLEAR;
       this.cutInLanePillEl.classList.toggle('is-blocked', cutInLaneBlocked);
       this.cutInLanePillEl.classList.toggle('is-clear', !cutInLaneBlocked);
+      this.btnCutInPassEl.disabled = !passLaneOpen;
+      this.btnCutInPassEl.classList.toggle('is-blocked', !passLaneOpen);
+      (this.btnCutInPassEl.querySelector('.btn-cutin-inner') as HTMLElement).textContent = passLaneOpen
+        ? TEXTS.CUTIN_BTN_PASS
+        : TEXTS.CUTIN_BTN_PASS_BLOCKED;
 
       if (wasCutInHidden) {
         if (this.cutInStageTimer !== null) {
@@ -253,6 +299,12 @@ export class UIController {
         this.hintStripEl.textContent = TEXTS.PAUSED_HINT_EMPTY;
         this.hintStripEl.classList.remove('route-ready');
       }
+    } else if (phase === 'PLAYING' && ballMode === 'ALLY') {
+      this.hintStripEl.classList.add('route-ready');
+      this.hintStripEl.textContent = isTouchLayout ? TEXTS.PLAYING_HINT_ALLY_BALL_TOUCH : TEXTS.PLAYING_HINT_ALLY_BALL;
+    } else if (phase === 'PLAYING' && (ballMode === 'PASS_TO_ALLY' || ballMode === 'PASS_TO_PLAYER')) {
+      this.hintStripEl.classList.add('route-ready');
+      this.hintStripEl.textContent = TEXTS.PLAYING_HINT_PASSING;
     } else if (phase === 'PLAYING') {
       this.hintStripEl.classList.remove('route-ready');
       this.hintStripEl.textContent = hasRoute
@@ -275,8 +327,16 @@ export class UIController {
     this.playControlsEl.classList.toggle('hidden', !showPlayControls);
     if (showPlayControls) {
       this.joystickAreaEl.classList.toggle('hidden', !isTouchLayout);
-      this.btnShootCircleEl.classList.toggle('hidden', !isTouchLayout);
-      this.btnShootCompactEl.classList.toggle('hidden', isTouchLayout);
+      const playerHasBall = ballMode === 'PLAYER';
+      this.btnShootCircleEl.classList.toggle('hidden', !isTouchLayout || !playerHasBall); // only the player shoots
+      this.btnShootCompactEl.classList.toggle('hidden', isTouchLayout || !playerHasBall);
+      const canPass = (ballMode === 'PLAYER' || ballMode === 'ALLY') && passLaneOpen;
+      this.btnPassCircleEl.classList.toggle('hidden', !isTouchLayout);
+      this.btnPassCompactEl.classList.toggle('hidden', isTouchLayout);
+      [this.btnPassCircleEl, this.btnPassCompactEl].forEach((btn) => {
+        btn.disabled = !canPass;
+        btn.classList.toggle('is-blocked', !canPass);
+      });
       this.btnClearRoutePlayEl.classList.toggle('hidden', !hasRoute);
       this.btnStopPlayEl.classList.remove('hidden');
     }
@@ -294,7 +354,8 @@ export class UIController {
       );
     }
 
-    // 8. Round Result (Floating large ゴール！ telop for success; crisp navy card for fail!)
+    // 8. Round result: character cut-in at the centre (blue = goal, red = defender, yellow = keeper)
+    const enteringResult = phase === 'ROUND_RESULT' && this.lastPhase !== 'ROUND_RESULT';
     this.roundResultWrapEl.classList.toggle('hidden', phase !== 'ROUND_RESULT');
     if (phase === 'ROUND_RESULT' && lastOutcome) {
       const copy = TEXTS.OUTCOMES[lastOutcome];
@@ -303,9 +364,15 @@ export class UIController {
       this.roundGoalTelopEl.classList.toggle('hidden', !copy.isSuccess);
       this.roundHeadlineEl.classList.toggle('hidden', copy.isSuccess);
       this.roundHeadlineEl.textContent = copy.headline;
+      this.roundHeadlineEl.classList.toggle('is-long', copy.headline.length > 7);
       this.roundSubEl.textContent = copy.sub;
       this.btnNextRoundEl.textContent =
         roundIndex + 1 >= totalRounds ? TEXTS.BTN_SEE_RESULT : TEXTS.BTN_NEXT_ROUND;
+      if (enteringResult) {
+        this.playResultCutin(lastOutcome);
+      }
+    } else {
+      this.roundResultWrapEl.classList.remove('play');
     }
 
     // 9. Final Result screen
@@ -323,7 +390,11 @@ export class UIController {
         settings.enemyCount,
         settings.enemySpeedPercent
       );
+      const [left, right] = this.finalCharsForScore(goals);
+      this.finalCharLeftEl.src = charUrlOf(left);
+      this.finalCharRightEl.src = charUrlOf(right);
     }
+    this.lastPhase = phase;
 
     // 10. In-game settings modal
     this.settingsModalEl.classList.toggle('hidden', !this.settingsModalOpen);
@@ -337,6 +408,23 @@ export class UIController {
         this.modalCameraBtns
       );
     }
+  }
+
+  /** Restarts the centre cut-in animation with a freshly chosen illustration. */
+  private playResultCutin(outcome: NonNullable<EngineSnapshot['lastOutcome']>): void {
+    const pick = pickOutcomeCutin(outcome);
+    this.rrCharEl.src = charUrlOf(pick.char);
+    const sides: OutcomeSide[] = ['goal', 'red', 'yellow', 'miss'];
+    sides.forEach((side) => this.roundResultWrapEl.classList.toggle(`side-${side}`, side === pick.side));
+    this.roundResultWrapEl.classList.remove('play');
+    void this.roundResultWrapEl.offsetWidth;
+    this.roundResultWrapEl.classList.add('play');
+  }
+
+  private finalCharsForScore(goals: number): [CharKey, CharKey] {
+    if (goals >= 7) return ['blue_celebrate', 'gk_proud'];
+    if (goals >= 4) return ['blue_ball_wave', 'red_run'];
+    return ['blue_pull', 'red_bow'];
   }
 
   private showFlashTelop(ev: FlashTelopEvent): void {
@@ -435,8 +523,8 @@ export class UIController {
       </div>
       <div class="hud-group hud-right">
         <span id="hud-meta-pill" class="hud-meta-pill"></span>
-        <button type="button" id="btn-sound-toggle" class="hud-btn"></button>
-        <button type="button" id="btn-open-settings" class="hud-btn">⚙ ${TEXTS.BTN_SETTINGS_SHORT}</button>
+        <button type="button" id="btn-sound-toggle" class="hud-btn js-sound-toggle"></button>
+        <button type="button" id="btn-open-settings" class="hud-btn js-open-settings">⚙ ${TEXTS.BTN_SETTINGS_SHORT}</button>
       </div>
     `;
     topStack.appendChild(this.topHudEl);
@@ -458,6 +546,43 @@ export class UIController {
 
     this.root.appendChild(topStack);
 
+    // Big side panels beside the pitch (wide screens). They replace the small top banners.
+    this.sideLeftEl = document.createElement('aside');
+    this.sideLeftEl.className = 'side-panel side-left hidden';
+    this.sideLeftEl.innerHTML = `
+      <div class="sp-card sp-round">
+        <div class="sp-chip">${TEXTS.HUD_CHALLENGE_PREFIX}</div>
+        <div class="sp-round-num"><b id="sp-round-now">1</b><span id="sp-round-total">/10</span></div>
+        <div id="sp-pips" class="sp-pips" aria-label="10かいの きろく"></div>
+      </div>
+      <div class="sp-card sp-goals">
+        <div class="sp-chip is-gold">${TEXTS.PANEL_GOALS}</div>
+        <div class="sp-goal-num"><span class="sp-ball" aria-hidden="true">⚽</span><b id="sp-goal-count">0</b></div>
+      </div>
+      <div class="sp-chars sp-chars-left" aria-hidden="true">${charImg('blue_ball_wave', 'sp-char')}</div>
+    `;
+    this.root.appendChild(this.sideLeftEl);
+
+    this.sideRightEl = document.createElement('aside');
+    this.sideRightEl.className = 'side-panel side-right hidden';
+    this.sideRightEl.innerHTML = `
+      <div class="sp-card sp-enemy">
+        <div class="sp-chip is-red">${TEXTS.PANEL_ENEMY}</div>
+        <div class="sp-enemy-num"><b id="sp-enemy-count">5</b><span>${TEXTS.UNIT_PEOPLE}</span><em>＋ ${TEXTS.TAG_GK}</em></div>
+        <div class="sp-gauge">
+          <span class="sp-gauge-label">${TEXTS.HUD_SPEED_PREFIX}</span>
+          <div class="sp-gauge-bar"><i id="sp-gauge-fill"></i></div>
+          <b id="sp-speed-val">75%</b>
+        </div>
+        <div class="sp-btn-row">
+          <button type="button" class="pawa-btn js-sound-toggle"></button>
+          <button type="button" class="pawa-btn js-open-settings">⚙ ${TEXTS.BTN_SETTINGS_SHORT}</button>
+        </div>
+      </div>
+      <div class="sp-chars sp-chars-right" aria-hidden="true">${charImg('gk_spread', 'sp-char sp-char-back')}${charImg('red_arms', 'sp-char')}</div>
+    `;
+    this.root.appendChild(this.sideRightEl);
+
     // Floating Kickoff / Shoot telop (zero dark backing plate!)
     this.flashTelopWrapEl = document.createElement('div');
     this.flashTelopWrapEl.id = 'flash-telop-wrap';
@@ -477,7 +602,7 @@ export class UIController {
           <div class="cutin-wedge-shards"></div>
         </div>
         <div class="cutin-portrait-frame">
-          ${renderCutInPortraitMarkup()}
+          ${charImg('blue_shoot', 'cutin-portrait-img')}
         </div>
         <div class="cutin-ribbon">
           <span id="cutin-telop-text" class="cutin-ribbon-text">${TEXTS.CUTIN_TELOP}</span>
@@ -491,6 +616,9 @@ export class UIController {
         <div class="cutin-choices">
           <button type="button" id="btn-cutin-shoot" class="btn-cutin-choice btn-cutin-shoot">
             <span class="btn-cutin-inner">${TEXTS.CUTIN_BTN_SHOOT}</span>
+          </button>
+          <button type="button" id="btn-cutin-pass" class="btn-cutin-choice btn-cutin-pass">
+            <span class="btn-cutin-inner">${TEXTS.CUTIN_BTN_PASS}</span>
           </button>
           <button type="button" id="btn-cutin-wait" class="btn-cutin-choice btn-cutin-wait">
             <span class="btn-cutin-inner">${TEXTS.CUTIN_BTN_WAIT}</span>
@@ -544,6 +672,8 @@ export class UIController {
         <button type="button" id="btn-clear-route-play" class="btn-danger-soft hidden">${TEXTS.BTN_CLEAR_LINE}</button>
         <div class="play-action-row">
           <button type="button" id="btn-stop-play" class="btn-stop">⏸ ${TEXTS.BTN_STOP}</button>
+          <button type="button" id="btn-pass-compact" class="btn-pass-compact hidden">➜ ${TEXTS.BTN_PASS}</button>
+          <button type="button" id="btn-pass-circle" class="btn-pass-circle hidden">➜<span>${TEXTS.BTN_PASS}</span></button>
           <button type="button" id="btn-shoot-circle" class="btn-shoot-circle hidden">⚽<span>${TEXTS.BTN_SHOOT}</span></button>
           <button type="button" id="btn-shoot-compact" class="btn-shoot-compact hidden">⚽ ${TEXTS.BTN_SHOOT}</button>
         </div>
@@ -553,98 +683,29 @@ export class UIController {
 
     this.root.appendChild(bottomStack);
 
-    // 6. Title & Start Overlay (Navy + Cyan + Yellow cohesive theme)
+    // 6. Title / menu screen (Pawapuro-style: glossy blue UI, card options, characters at the sides)
     this.titleOverlayEl = document.createElement('section');
-    this.titleOverlayEl.className = 'overlay-backdrop';
-    this.titleOverlayEl.innerHTML = `
-      <div class="card card-arcade">
-        <div class="title-stripe-banner">
-          <span class="title-tag">⚽ ${TEXTS.TITLE_BADGE}</span>
-          <h1 class="arcade-title-heading">${TEXTS.APP_TITLE}</h1>
-          <p class="title-subtitle">${TEXTS.APP_SUBTITLE}</p>
-        </div>
-
-        <div class="card-body">
-          <div class="settings-panel">
-            <div class="setting-block">
-              <div class="setting-label-row">
-                <span class="setting-label">${TEXTS.LABEL_ENEMY_COUNT}</span>
-                <span class="setting-note">${TEXTS.LABEL_ENEMY_COUNT_NOTE}</span>
-              </div>
-              <div id="title-enemy-count" class="enemy-count-grid">
-                ${[1, 2, 3, 4, 5]
-                  .map(
-                    (n) =>
-                      `<button type="button" class="count-pill" data-count="${n}">${n}${TEXTS.UNIT_PEOPLE}</button>`
-                  )
-                  .join('')}
-              </div>
-            </div>
-
-            <div class="setting-block">
-              <div class="setting-label-row">
-                <span class="setting-label">${TEXTS.LABEL_ENEMY_SPEED}</span>
-                <span id="title-speed-readout" class="speed-readout"></span>
-              </div>
-              <input
-                id="title-speed-slider"
-                class="speed-slider"
-                type="range"
-                min="50"
-                max="130"
-                step="5"
-                value="75"
-                aria-label="${TEXTS.LABEL_ENEMY_SPEED}"
-              />
-              <div id="title-speed-presets" class="speed-presets">
-                ${TEXTS.SPEED_PRESETS.map(
-                  (p) =>
-                    `<button type="button" class="preset-pill" data-speed="${p.percent}">${p.label}（${p.percent}%）</button>`
-                ).join('')}
-              </div>
-            </div>
-
-            <div class="setting-block">
-              <div class="setting-label-row">
-                <span class="setting-label">${TEXTS.LABEL_CAMERA_WORK}</span>
-              </div>
-              <div id="title-camera-mode" class="camera-toggle-grid">
-                <button type="button" class="preset-pill" data-camera="dynamic">${TEXTS.CAMERA_DYNAMIC_ON}</button>
-                <button type="button" class="preset-pill" data-camera="fixed">${TEXTS.CAMERA_DYNAMIC_OFF}</button>
-              </div>
-            </div>
-          </div>
-
-          <div class="controls-guide">
-            <p class="controls-guide-title">${TEXTS.CONTROLS_TITLE}</p>
-            <ul>
-              <li>${TEXTS.CONTROL_PC_MOVE}</li>
-              <li>${TEXTS.CONTROL_PC_SHOOT}</li>
-              <li>${TEXTS.CONTROL_MOUSE_DRAW}</li>
-              <li>${TEXTS.CONTROL_TOUCH}</li>
-            </ul>
-          </div>
-
-          <div class="card-actions">
-            <button type="button" id="btn-start-game" class="btn-primary">▶ ${TEXTS.BTN_START}</button>
-          </div>
-        </div>
-      </div>
-    `;
+    this.titleOverlayEl.className = 'menu-screen';
+    this.titleOverlayEl.innerHTML = titleScreenMarkup();
     this.root.appendChild(this.titleOverlayEl);
 
-    // 7. Round Result Banner (Exact floating ゴール！ + sparkle for goal; clean navy card for non-goal)
+    // 7. Round result: a character cuts in at the centre (blue = goal, red = defender, yellow = keeper)
     this.roundResultWrapEl = document.createElement('div');
     this.roundResultWrapEl.className = 'round-result-wrap hidden';
     this.roundResultWrapEl.innerHTML = `
+      <div class="rr-band" aria-hidden="true"></div>
+      <div class="rr-rays" aria-hidden="true"></div>
       <div id="round-result-card" class="round-result-card">
-        <div id="round-goal-telop" class="goal-telop-hero hidden" aria-label="${TEXTS.TELOP_GOAL}">
-          <span class="goal-word-gold">ゴール</span><span class="goal-bang-wrap"><span class="goal-bang-white">！</span>${GOAL_SPARKLE_SVG}</span>
-        </div>
-        <h2 id="round-result-headline" class="result-headline"></h2>
-        <p id="round-result-sub" class="result-sub"></p>
-        <div class="card-actions">
-          <button type="button" id="btn-next-round" class="btn-primary"></button>
+        <div class="rr-char-wrap"><img id="rr-char" class="rr-char" alt="" draggable="false" /></div>
+        <div class="rr-body">
+          <div id="round-goal-telop" class="goal-telop-hero hidden" aria-label="${TEXTS.TELOP_GOAL}">
+            <span class="goal-word-gold">ゴール</span><span class="goal-bang-wrap"><span class="goal-bang-white">！</span>${GOAL_SPARKLE_SVG}</span>
+          </div>
+          <h2 id="round-result-headline" class="result-headline"></h2>
+          <p id="round-result-sub" class="result-sub"></p>
+          <div class="card-actions">
+            <button type="button" id="btn-next-round" class="btn-primary"></button>
+          </div>
         </div>
       </div>
     `;
@@ -653,7 +714,9 @@ export class UIController {
     // 8. Final 10-Challenge Result Screen
     this.finalOverlayEl = document.createElement('section');
     this.finalOverlayEl.className = 'overlay-backdrop hidden';
+    this.finalOverlayEl.classList.add('has-chars');
     this.finalOverlayEl.innerHTML = `
+      <div class="final-char final-char-left" aria-hidden="true"><img id="final-char-left" alt="" draggable="false" /></div>
       <div class="card card-arcade">
         <div class="title-stripe-banner final-stripe-banner">
           <div id="final-badge-emoji" class="final-badge-emoji"></div>
@@ -679,66 +742,21 @@ export class UIController {
           </div>
         </div>
       </div>
+      <div class="final-char final-char-right" aria-hidden="true"><img id="final-char-right" alt="" draggable="false" /></div>
     `;
     this.root.appendChild(this.finalOverlayEl);
 
     // 9. In-Game Settings Modal
     this.settingsModalEl = document.createElement('section');
-    this.settingsModalEl.className = 'overlay-backdrop hidden';
+    this.settingsModalEl.className = 'overlay-backdrop is-modal hidden';
     this.settingsModalEl.innerHTML = `
       <div class="card card-arcade">
         <div class="title-stripe-banner modal-stripe-banner">
           <h2 class="arcade-modal-heading">⚙ ${TEXTS.SETTINGS_HEADER}</h2>
         </div>
         <div class="card-body">
-          <div class="settings-panel">
-            <div class="setting-block">
-              <div class="setting-label-row">
-                <span class="setting-label">${TEXTS.LABEL_ENEMY_COUNT}</span>
-                <span class="setting-note">${TEXTS.LABEL_ENEMY_COUNT_NOTE}</span>
-              </div>
-              <div id="modal-enemy-count" class="enemy-count-grid">
-                ${[1, 2, 3, 4, 5]
-                  .map(
-                    (n) =>
-                      `<button type="button" class="count-pill" data-count="${n}">${n}${TEXTS.UNIT_PEOPLE}</button>`
-                  )
-                  .join('')}
-              </div>
-            </div>
-
-            <div class="setting-block">
-              <div class="setting-label-row">
-                <span class="setting-label">${TEXTS.LABEL_ENEMY_SPEED}</span>
-                <span id="modal-speed-readout" class="speed-readout"></span>
-              </div>
-              <input
-                id="modal-speed-slider"
-                class="speed-slider"
-                type="range"
-                min="50"
-                max="130"
-                step="5"
-                value="75"
-                aria-label="${TEXTS.LABEL_ENEMY_SPEED}"
-              />
-              <div id="modal-speed-presets" class="speed-presets">
-                ${TEXTS.SPEED_PRESETS.map(
-                  (p) =>
-                    `<button type="button" class="preset-pill" data-speed="${p.percent}">${p.label}（${p.percent}%）</button>`
-                ).join('')}
-              </div>
-            </div>
-
-            <div class="setting-block">
-              <div class="setting-label-row">
-                <span class="setting-label">${TEXTS.LABEL_CAMERA_WORK}</span>
-              </div>
-              <div id="modal-camera-mode" class="camera-toggle-grid">
-                <button type="button" class="preset-pill" data-camera="dynamic">${TEXTS.CAMERA_DYNAMIC_ON}</button>
-                <button type="button" class="preset-pill" data-camera="fixed">${TEXTS.CAMERA_DYNAMIC_OFF}</button>
-              </div>
-            </div>
+          <div class="settings-panel menu-blocks">
+            ${settingsBlocksMarkup('modal')}
           </div>
 
           <div class="card-actions">
@@ -755,7 +773,18 @@ export class UIController {
     this.hudPipsEl = this.root.querySelector('#hud-pips')!;
     this.hudGoalCountEl = this.root.querySelector('#hud-goal-count')!;
     this.hudMetaEl = this.root.querySelector('#hud-meta-pill')!;
-    this.btnSoundEl = this.root.querySelector('#btn-sound-toggle')!;
+    this.soundBtns = Array.from(this.root.querySelectorAll('.js-sound-toggle'));
+    this.spRoundNowEl = this.root.querySelector('#sp-round-now')!;
+    this.spRoundTotalEl = this.root.querySelector('#sp-round-total')!;
+    this.spPipsEl = this.root.querySelector('#sp-pips')!;
+    this.spGoalCountEl = this.root.querySelector('#sp-goal-count')!;
+    this.spEnemyCountEl = this.root.querySelector('#sp-enemy-count')!;
+    this.spGaugeFillEl = this.root.querySelector('#sp-gauge-fill')!;
+    this.spSpeedValEl = this.root.querySelector('#sp-speed-val')!;
+    this.menuHintEl = this.root.querySelector('#menu-hint')!;
+    this.rrCharEl = this.root.querySelector('#rr-char')!;
+    this.finalCharLeftEl = this.root.querySelector('#final-char-left')!;
+    this.finalCharRightEl = this.root.querySelector('#final-char-right')!;
     this.flashTelopContentEl = this.root.querySelector('#flash-telop-content')!;
     this.cutInLanePillEl = this.root.querySelector('#cutin-lane-pill')!;
 
@@ -767,6 +796,9 @@ export class UIController {
     this.btnStopPlayEl = this.root.querySelector('#btn-stop-play')!;
     this.btnShootCircleEl = this.root.querySelector('#btn-shoot-circle')!;
     this.btnShootCompactEl = this.root.querySelector('#btn-shoot-compact')!;
+    this.btnPassCompactEl = this.root.querySelector('#btn-pass-compact')!;
+    this.btnPassCircleEl = this.root.querySelector('#btn-pass-circle')!;
+    this.btnCutInPassEl = this.root.querySelector('#btn-cutin-pass')!;
     this.btnClearRoutePlayEl = this.root.querySelector('#btn-clear-route-play')!;
 
     this.titleCountBtns = Array.from(this.root.querySelectorAll('#title-enemy-count .count-pill'));
@@ -878,6 +910,18 @@ export class UIController {
       this.actions.onShoot();
     });
 
+    [this.btnPassCompactEl, this.btnPassCircleEl].forEach((btn) => {
+      btn.addEventListener('click', () => {
+        blurActive();
+        this.actions.onPass();
+      });
+    });
+
+    this.btnCutInPassEl.addEventListener('click', () => {
+      blurActive();
+      this.actions.onCutInPass();
+    });
+
     // Round result & Final result actions
     this.btnNextRoundEl.addEventListener('click', () => {
       blurActive();
@@ -894,19 +938,37 @@ export class UIController {
       this.actions.onOpenTitle();
     });
 
-    // HUD buttons
-    this.btnSoundEl.addEventListener('click', () => {
-      blurActive();
-      if (!this.lastSnapshot) return;
-      this.actions.onSettingsChange({ soundEnabled: !this.lastSnapshot.settings.soundEnabled });
+    // HUD buttons (compact bar and side panel share the same handlers)
+    this.soundBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        blurActive();
+        if (!this.lastSnapshot) return;
+        this.actions.onSettingsChange({ soundEnabled: !this.lastSnapshot.settings.soundEnabled });
+      });
     });
 
-    this.root.querySelector('#btn-open-settings')!.addEventListener('click', () => {
-      blurActive();
-      if (!this.lastSnapshot) return;
-      this.modalDraft = { ...this.lastSnapshot.settings };
-      this.settingsModalOpen = true;
-      this.render(this.lastSnapshot);
+    this.root.querySelectorAll('.js-open-settings').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        blurActive();
+        if (!this.lastSnapshot) return;
+        this.modalDraft = { ...this.lastSnapshot.settings };
+        this.settingsModalOpen = true;
+        this.render(this.lastSnapshot);
+      });
+    });
+
+    // Menu footer message follows whichever option is hovered / focused
+    this.titleOverlayEl.querySelectorAll<HTMLElement>('[data-hint]').forEach((el) => {
+      const show = () => {
+        this.menuHintEl.textContent = el.dataset.hint ?? '';
+      };
+      const reset = () => {
+        this.menuHintEl.textContent = this.menuHintEl.dataset.default ?? '';
+      };
+      el.addEventListener('mouseenter', show);
+      el.addEventListener('focus', show);
+      el.addEventListener('mouseleave', reset);
+      el.addEventListener('blur', reset);
     });
 
     // Settings modal controls

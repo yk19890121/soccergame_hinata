@@ -1,4 +1,4 @@
-export type AssetKey = 'player' | 'enemy' | 'goalkeeper' | 'ball' | 'stadium';
+export type AssetKey = 'player' | 'enemy' | 'goalkeeper' | 'ally' | 'ball' | 'stadium';
 
 export interface ExternalAssetSpec {
   /** Relative URL under public/, e.g. '/models/player.glb' */
@@ -66,6 +66,14 @@ export const ASSET_MANIFEST: Record<AssetKey, ExternalAssetSpec> = {
     rotationY: 0,
     clips: CHARACTER_CLIPS,
   },
+  // Teammate ("みかた"): the player's blue kit with black hair.
+  ally: {
+    url: './models/ally.glb',
+    enabled: true,
+    scale: CHARACTER_SCALE,
+    rotationY: 0,
+    clips: CHARACTER_CLIPS,
+  },
   ball: {
     url: './models/ball.glb',
     enabled: true,
@@ -79,12 +87,3 @@ export const ASSET_MANIFEST: Record<AssetKey, ExternalAssetSpec> = {
     rotationY: 0,
   },
 };
-
-/**
- * Custom striker portrait extracted cleanly from the user's transparent striker artwork
- * and displayed inside the top-left shoot cut-in strip.
- */
-export const CUTIN_PORTRAIT_ASSET = {
-  url: './images/cutin_player.png',
-  enabled: true,
-} as const;
