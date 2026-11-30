@@ -18,6 +18,7 @@ export type RoundOutcome =
   | 'STOLEN'
   | 'STOLEN_GK'
   | 'PASS_CUT'
+  | 'KEEP_LOST'
   | 'BLOCKED'
   | 'SAVED'
   | 'POST_MISS'
@@ -33,6 +34,8 @@ export interface GameSettings {
   cameraDynamicZoom: boolean;
   /** Whether synthesized Web Audio sound effects are enabled. */
   soundEnabled: boolean;
+  /** Whether the teammate ("みかた") joins the round, enabling passes. */
+  allyEnabled: boolean;
 }
 
 /** Who currently has the ball. Passes are in flight between PLAYER and ALLY. */
@@ -109,6 +112,8 @@ export const GAME_CONSTANTS = {
   PASS_RECEIVE_DISTANCE: 0.9,
   /** Defenders sent to watch the teammate hover this far from him (they never take the ball). */
   ALLY_WATCH_RADIUS: 4.6,
+  /** The teammate can keep the ball safely this long; then the defenders take it (round over). */
+  ALLY_KEEP_SECONDS: 3,
   /** Enemy velocity follows its desired velocity at this rate (1/s): small inertia so cut-backs work. */
   ENEMY_INERTIA_RATE: 5.0,
 } as const;
@@ -118,4 +123,5 @@ export const DEFAULT_SETTINGS: GameSettings = {
   enemySpeedPercent: 75,
   cameraDynamicZoom: true,
   soundEnabled: true,
+  allyEnabled: true,
 };

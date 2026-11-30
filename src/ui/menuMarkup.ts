@@ -82,6 +82,22 @@ export function settingsBlocksMarkup(prefix: 'title' | 'modal'): string {
     )
     .join('');
 
+  const allies = (
+    [
+      ['on', TEXTS.ALLY_CARD_ON, TEXTS.ALLY_CARD_ON_NOTE, TEXTS.MENU_HINT_ALLY_ON, 'blue_ball_wave'],
+      ['off', TEXTS.ALLY_CARD_OFF, TEXTS.ALLY_CARD_OFF_NOTE, TEXTS.MENU_HINT_ALLY_OFF, 'blue_dribble'],
+    ] as const
+  )
+    .map(
+      ([mode, label, note, hint, art]) => `
+    <button type="button" class="preset-pill pawa-pill" data-ally="${mode}" data-hint="${hint}">
+      <span class="pp-icon">${charImg(art)}</span>
+      <span class="pp-text">${label}<small>${note}</small></span>
+      <span class="pp-check" aria-hidden="true">✔</span>
+    </button>`
+    )
+    .join('');
+
   return `
     <div class="menu-block">
       <div class="menu-block-head">
@@ -101,11 +117,20 @@ export function settingsBlocksMarkup(prefix: 'title' | 'modal'): string {
         aria-label="${TEXTS.LABEL_ENEMY_SPEED}" />
     </div>
 
-    <div class="menu-block">
-      <div class="menu-block-head">
-        <span class="menu-chip">${TEXTS.MENU_SECTION_CAMERA}</span>
+    <div class="menu-pair">
+      <div class="menu-block">
+        <div class="menu-block-head">
+          <span class="menu-chip">${TEXTS.MENU_SECTION_CAMERA}</span>
+        </div>
+        <div id="${prefix}-camera-mode" class="pill-row">${cameras}</div>
       </div>
-      <div id="${prefix}-camera-mode" class="pill-row">${cameras}</div>
+
+      <div class="menu-block">
+        <div class="menu-block-head">
+          <span class="menu-chip">${TEXTS.MENU_SECTION_ALLY}</span>
+        </div>
+        <div id="${prefix}-ally-mode" class="pill-row">${allies}</div>
+      </div>
     </div>`;
 }
 

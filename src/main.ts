@@ -17,6 +17,11 @@ async function bootstrap(): Promise<void> {
         ui.render(snapshot);
       }
     },
+    onAllyTimer: (remaining) => {
+      if (ui) {
+        ui.setAllyTimer(remaining);
+      }
+    },
   });
 
   ui = new UIController(uiRoot, {

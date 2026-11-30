@@ -86,6 +86,8 @@ interface AllyEntity {
 
 export interface EngineListeners {
   onStateChange: (snapshot: EngineSnapshot) => void;
+  /** Seconds left before the defenders take the ball from the teammate (null when not applicable). */
+  onAllyTimer?: (remainingSec: number | null) => void;
 }
 
 /**
@@ -123,6 +125,8 @@ export class GameEngine {
   private passKickTimer = 0;
   /** True when the pass was thrown into a blocked lane: an enemy on the line will take the ball. */
   private passCanBeCut = false;
+  /** Seconds the teammate has been holding the ball (defenders take it after ALLY_KEEP_SECONDS). */
+  private allyKeepTimer = 0;
   /** Defenders sent to watch the teammate while he holds the ball, with their slot angle around him. */
   private allyWatchers = new Map<DefenderEntity, number>();
   private carrierVx = 0;
@@ -324,6 +328,8 @@ export class GameEngine {
   public updateSettings(partial: Partial<GameSettings>, restartSession = false): void {
     const countChanged =
       partial.enemyCount !== undefined && partial.enemyCount !== this.settings.enemyCount;
+    const allyChanged =
+      partial.allyEnabled !== undefined && partial.allyEnabled !== this.settings.allyEnabled;
 
     this.settings = {
       ...this.settings,
@@ -335,6 +341,10 @@ export class GameEngine {
       ),
     };
     this.sound.setEnabled(this.settings.soundEnabled);
+
+    if (allyChanged && !countChanged && (this.phase === 'TITLE' || this.phase === 'READY')) {
+      this.resetRoundEntities(this.roundIndex);
+    }
 
     if (countChanged) {
       void this.rebuildDefenders(this.settings.enemyCount).then(() => {
@@ -625,6 +635,7 @@ export class GameEngine {
 
     this.ballMode = 'PLAYER';
     this.passCanBeCut = false;
+    this.allyKeepTimer = 0;
     this.allyWatchers.clear();
     this.carrierVx = 0;
     this.carrierVz = 0;
@@ -678,6 +689,11 @@ export class GameEngine {
     }
     this.goalkeeper.actor.update(dt, this.elapsed);
     this.ally.actor.update(dt, this.elapsed);
+    this.listeners.onAllyTimer?.(
+      this.phase === 'PLAYING' && this.ballMode === 'ALLY'
+        ? Math.max(0, GAME_CONSTANTS.ALLY_KEEP_SECONDS - this.allyKeepTimer)
+        : null
+    );
     this.routeVisualizer.update(this.elapsed);
 
     // Pass lane: recomputed every frame while a pass is possible; drawn on the grass
@@ -798,6 +814,7 @@ export class GameEngine {
     this.updateAlly(dt);
     this.updateBall(dt, moveX);
     if (this.phase !== 'PLAYING') return; // the pass was cut
+    this.allyKeepTimer = this.ballMode === 'ALLY' ? this.allyKeepTimer + dt : 0;
 
     // 4. Update visual aids (route ribbon OR manual shot aim arrow). Only the ball carrier shoots.
     if (this.activeRoute) {
@@ -844,8 +861,20 @@ export class GameEngine {
     // 8. Update Goalkeeper lateral tracking
     this.updateGoalkeeperTracking(dt);
 
-    // 9. Check if any defender stole the ball. The teammate can never lose it: enemies only
-    //    take the ball from the player.
+    // 9a. The teammate keeps the ball safely for ALLY_KEEP_SECONDS; after that the defenders take it
+    if (this.ballMode === 'ALLY' && this.allyKeepTimer >= GAME_CONSTANTS.ALLY_KEEP_SECONDS) {
+      for (const d of this.defenders) {
+        if (Math.hypot(d.x - this.ballX, d.z - this.ballZ) < GAME_CONSTANTS.TACKLE_DISTANCE + 0.2) {
+          d.actor.setAnimState('kick', 1);
+          this.effects.spawnImpactBurst(this.ballX, this.ballZ, 0xff5252);
+          this.cameraRig.triggerShake(0.32, 0.22);
+          this.finishRound('KEEP_LOST', d);
+          return;
+        }
+      }
+    }
+
+    // 9. Check if any defender stole the ball from the player (the teammate is safe for 3 seconds).
     if (this.ballMode === 'PLAYER') {
       for (const d of this.defenders) {
         const distBall = Math.hypot(d.x - this.ballX, d.z - this.ballZ);
@@ -876,6 +905,13 @@ export class GameEngine {
   /** Puts the teammate at a random spot that is not on top of the player or the defenders. */
   private spawnAlly(): void {
     const a = this.ally;
+    a.actor.root.visible = this.settings.allyEnabled;
+    if (!this.settings.allyEnabled) {
+      a.x = 0;
+      a.z = 200; // parked far outside the pitch
+      a.actor.setPosition(a.x, a.z);
+      return;
+    }
     let best = { x: 0, z: 4 };
     let bestScore = -Infinity;
     for (let i = 0; i < 40; i++) {
@@ -987,6 +1023,7 @@ export class GameEngine {
       this.carrierVz = 0;
       if (dist <= Math.max(step, 1.5)) {
         this.ballMode = toAlly ? 'ALLY' : 'PLAYER';
+        this.allyKeepTimer = 0;
         this.ballVisual.setTrailActive(false);
         this.ballY = GAME_CONSTANTS.BALL_RADIUS;
         if (!toAlly) {
@@ -1023,6 +1060,7 @@ export class GameEngine {
 
   /** Pass endpoints: from the current ball carrier to the other teammate. */
   private passEndpoints(): { from: Vec2; to: Vec2 } | null {
+    if (!this.settings.allyEnabled) return null;
     if (this.ballMode === 'PLAYER') {
       return { from: { x: this.playerX, z: this.playerZ }, to: { x: this.ally.x, z: this.ally.z } };
     }
@@ -1114,7 +1152,9 @@ export class GameEngine {
     const enemySpeed = GAME_CONSTANTS.PLAYER_SPEED * (this.settings.enemySpeedPercent / 100);
     // While the teammate holds the ball (or it is flying to him) the defenders do not chase the ball:
     // half of them go and watch the teammate, the rest hold their ground.
-    const watchMode = this.ballMode === 'PASS_TO_ALLY' || this.ballMode === 'ALLY';
+    const watchMode =
+      this.ballMode === 'PASS_TO_ALLY' ||
+      (this.ballMode === 'ALLY' && this.allyKeepTimer < GAME_CONSTANTS.ALLY_KEEP_SECONDS);
 
     for (let i = 0; i < this.defenders.length; i++) {
       const d = this.defenders[i];
@@ -1597,7 +1637,8 @@ export class GameEngine {
         outcome === 'STOLEN_GK' ||
         outcome === 'BLOCKED' ||
         outcome === 'SAVED' ||
-        outcome === 'PASS_CUT';
+        outcome === 'PASS_CUT' ||
+        outcome === 'KEEP_LOST';
       if (stoppedByPlayer) {
         this.sound.playWhistle();
       } else {
