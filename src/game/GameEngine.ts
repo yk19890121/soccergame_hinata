@@ -86,6 +86,8 @@ interface AllyEntity {
 
 export interface EngineListeners {
   onStateChange: (snapshot: EngineSnapshot) => void;
+  /** Seconds left before the defenders take the ball from the teammate (null when not applicable). */
+  onAllyTimer?: (remainingSec: number | null) => void;
 }
 
 /**
@@ -123,6 +125,10 @@ export class GameEngine {
   private passKickTimer = 0;
   /** True when the pass was thrown into a blocked lane: an enemy on the line will take the ball. */
   private passCanBeCut = false;
+  /** Seconds the teammate has been holding the ball (defenders take it after ALLY_KEEP_SECONDS). */
+  private allyKeepTimer = 0;
+  /** Defenders sent to watch the teammate while he holds the ball, with their slot angle around him. */
+  private allyWatchers = new Map<DefenderEntity, number>();
   private carrierVx = 0;
   private carrierVz = 0;
   private readonly defendersGroup = new THREE.Group();
@@ -322,6 +328,8 @@ export class GameEngine {
   public updateSettings(partial: Partial<GameSettings>, restartSession = false): void {
     const countChanged =
       partial.enemyCount !== undefined && partial.enemyCount !== this.settings.enemyCount;
+    const allyChanged =
+      partial.allyEnabled !== undefined && partial.allyEnabled !== this.settings.allyEnabled;
 
     this.settings = {
       ...this.settings,
@@ -333,6 +341,10 @@ export class GameEngine {
       ),
     };
     this.sound.setEnabled(this.settings.soundEnabled);
+
+    if (allyChanged && !countChanged && (this.phase === 'TITLE' || this.phase === 'READY')) {
+      this.resetRoundEntities(this.roundIndex);
+    }
 
     if (countChanged) {
       void this.rebuildDefenders(this.settings.enemyCount).then(() => {
@@ -623,6 +635,8 @@ export class GameEngine {
 
     this.ballMode = 'PLAYER';
     this.passCanBeCut = false;
+    this.allyKeepTimer = 0;
+    this.allyWatchers.clear();
     this.carrierVx = 0;
     this.carrierVz = 0;
     this.spawnAlly();
@@ -675,6 +689,11 @@ export class GameEngine {
     }
     this.goalkeeper.actor.update(dt, this.elapsed);
     this.ally.actor.update(dt, this.elapsed);
+    this.listeners.onAllyTimer?.(
+      this.phase === 'PLAYING' && this.ballMode === 'ALLY'
+        ? Math.max(0, GAME_CONSTANTS.ALLY_KEEP_SECONDS - this.allyKeepTimer)
+        : null
+    );
     this.routeVisualizer.update(this.elapsed);
 
     // Pass lane: recomputed every frame while a pass is possible; drawn on the grass
@@ -688,7 +707,9 @@ export class GameEngine {
       this.emitState();
     }
     const ends = this.passEndpoints();
-    if (ends && passPossible) {
+    // The arrow is only shown while the player is choosing between shoot / pass (so it never feels like
+    // the player *has* to pass).
+    if (ends && passPossible && this.phase === 'SHOOT_CUTIN') {
       this.passLine.update(ends.from, ends.to, true, this.passLaneOpen, this.elapsed);
     } else {
       this.passLine.update({ x: 0, z: 0 }, { x: 0, z: 0 }, false, false, this.elapsed);
@@ -793,6 +814,7 @@ export class GameEngine {
     this.updateAlly(dt);
     this.updateBall(dt, moveX);
     if (this.phase !== 'PLAYING') return; // the pass was cut
+    this.allyKeepTimer = this.ballMode === 'ALLY' ? this.allyKeepTimer + dt : 0;
 
     // 4. Update visual aids (route ribbon OR manual shot aim arrow). Only the ball carrier shoots.
     if (this.activeRoute) {
@@ -839,8 +861,20 @@ export class GameEngine {
     // 8. Update Goalkeeper lateral tracking
     this.updateGoalkeeperTracking(dt);
 
-    // 9. Check if any defender stole the ball. The teammate can never lose it: enemies only
-    //    take the ball from the player.
+    // 9a. The teammate keeps the ball safely for ALLY_KEEP_SECONDS; after that the defenders take it
+    if (this.ballMode === 'ALLY' && this.allyKeepTimer >= GAME_CONSTANTS.ALLY_KEEP_SECONDS) {
+      for (const d of this.defenders) {
+        if (Math.hypot(d.x - this.ballX, d.z - this.ballZ) < GAME_CONSTANTS.TACKLE_DISTANCE + 0.2) {
+          d.actor.setAnimState('kick', 1);
+          this.effects.spawnImpactBurst(this.ballX, this.ballZ, 0xff5252);
+          this.cameraRig.triggerShake(0.32, 0.22);
+          this.finishRound('KEEP_LOST', d);
+          return;
+        }
+      }
+    }
+
+    // 9. Check if any defender stole the ball from the player (the teammate is safe for 3 seconds).
     if (this.ballMode === 'PLAYER') {
       for (const d of this.defenders) {
         const distBall = Math.hypot(d.x - this.ballX, d.z - this.ballZ);
@@ -871,6 +905,13 @@ export class GameEngine {
   /** Puts the teammate at a random spot that is not on top of the player or the defenders. */
   private spawnAlly(): void {
     const a = this.ally;
+    a.actor.root.visible = this.settings.allyEnabled;
+    if (!this.settings.allyEnabled) {
+      a.x = 0;
+      a.z = 200; // parked far outside the pitch
+      a.actor.setPosition(a.x, a.z);
+      return;
+    }
     let best = { x: 0, z: 4 };
     let bestScore = -Infinity;
     for (let i = 0; i < 40; i++) {
@@ -906,97 +947,41 @@ export class GameEngine {
   }
 
   /**
-   * Picks the direction that keeps the ball-carrying teammate farthest from every enemy (and the
-   * keeper), away from walls and out of the penalty area. Evaluated over 24 candidate headings.
+   * The teammate never moves: he only draws defenders towards himself. He just turns to face the
+   * action (the player while he holds the ball, otherwise the ball).
    */
-  private computeFleeDirection(): { x: number; z: number } {
-    const a = this.ally;
-    const speed = GAME_CONSTANTS.PLAYER_SPEED;
-    const enemySpeed = speed * (this.settings.enemySpeedPercent / 100);
-    const T = 0.85;
-    const minX = -GAME_CONSTANTS.ALLY_MAX_X;
-    const maxX = GAME_CONSTANTS.ALLY_MAX_X;
-    const minZ = GAME_CONSTANTS.ALLY_MIN_Z;
-    const maxZ = GAME_CONSTANTS.ALLY_MAX_Z;
-
-    // Where each enemy will roughly be: it keeps closing in on the ball
-    const chasers = this.defenders.map((d) => {
-      const dx = a.x - d.x;
-      const dz = a.z - d.z;
-      const len = Math.hypot(dx, dz) || 1;
-      const step = Math.min(len, enemySpeed * T * 0.85);
-      return { x: d.x + (dx / len) * step, z: d.z + (dz / len) * step, cx: d.x, cz: d.z };
-    });
-
-    let bestScore = -Infinity;
-    let bestX = a.dirX;
-    let bestZ = a.dirZ;
-    for (let k = 0; k < 24; k++) {
-      const ang = (k / 24) * Math.PI * 2;
-      const dx = Math.sin(ang);
-      const dz = Math.cos(ang);
-      const px = a.x + dx * speed * T;
-      const pz = a.z + dz * speed * T;
-      const cx = Math.max(minX, Math.min(maxX, px));
-      const cz = Math.max(minZ, Math.min(maxZ, pz));
-      const clampPenalty = Math.hypot(px - cx, pz - cz);
-
-      let minDist = 40;
-      for (const c of chasers) {
-        minDist = Math.min(minDist, Math.hypot(cx - c.x, cz - c.z), Math.hypot(cx - c.cx, cz - c.cz) * 0.9);
-      }
-      minDist = Math.min(minDist, Math.hypot(cx - this.goalkeeper.x, cz - this.goalkeeper.z) * 0.8);
-
-      const wallDist = Math.min(maxX - cx, cx - minX, maxZ - cz, cz - minZ);
-      const wallPenalty = wallDist < 4.5 ? (4.5 - wallDist) * 1.5 : 0;
-      const continuity = dx * a.dirX + dz * a.dirZ;
-      const score = minDist - clampPenalty * 3 - wallPenalty + continuity * 1.6;
-      if (score > bestScore) {
-        bestScore = score;
-        bestX = dx;
-        bestZ = dz;
-      }
-    }
-    return { x: bestX, z: bestZ };
-  }
-
   private updateAlly(dt: number): void {
     const a = this.ally;
-    const speed = GAME_CONSTANTS.PLAYER_SPEED; // same speed as the player
-    let vx = 0;
-    let vz = 0;
-
-    if (this.ballMode === 'ALLY') {
-      // Run away from the enemies forever. The ball can never be taken from the teammate.
-      const want = this.computeFleeDirection();
-      const turn = Math.min(1, dt * 7);
-      let dx = a.dirX + (want.x - a.dirX) * turn;
-      let dz = a.dirZ + (want.z - a.dirZ) * turn;
-      const len = Math.hypot(dx, dz) || 1;
-      dx /= len;
-      dz /= len;
-      a.dirX = dx;
-      a.dirZ = dz;
-      vx = dx * speed;
-      vz = dz * speed;
-      a.x = Math.max(-GAME_CONSTANTS.ALLY_MAX_X, Math.min(GAME_CONSTANTS.ALLY_MAX_X, a.x + vx * dt));
-      a.z = Math.max(GAME_CONSTANTS.ALLY_MIN_Z, Math.min(GAME_CONSTANTS.ALLY_MAX_Z, a.z + vz * dt));
-      a.facing = lerpAngle(a.facing, Math.atan2(dx, dz), Math.min(1, dt * 12));
-      a.actor.setAnimState('run', 1);
-    } else {
-      // Waiting for the pass (or while the ball is with the player): face the action
-      const tx = this.ballMode === 'PLAYER' ? this.playerX : this.ballX;
-      const tz = this.ballMode === 'PLAYER' ? this.playerZ : this.ballZ;
-      a.facing = lerpAngle(a.facing, Math.atan2(tx - a.x, tz - a.z), Math.min(1, dt * 8));
-      if (this.passKickTimer <= 0) {
-        a.actor.setAnimState('idle', 0);
-      }
+    const tx = this.ballMode === 'PLAYER' || this.ballMode === 'ALLY' ? this.playerX : this.ballX;
+    const tz = this.ballMode === 'PLAYER' || this.ballMode === 'ALLY' ? this.playerZ : this.ballZ;
+    a.facing = lerpAngle(a.facing, Math.atan2(tx - a.x, tz - a.z), Math.min(1, dt * 8));
+    a.vx = 0;
+    a.vz = 0;
+    if (this.passKickTimer <= 0) {
+      a.actor.setAnimState('idle', 0);
     }
-
-    a.vx = vx;
-    a.vz = vz;
     a.actor.setPosition(a.x, a.z);
     a.actor.setFacingAngle(a.facing);
+  }
+
+  /**
+   * After a pass to the teammate, half of the defenders (the ones nearest to him) walk over and
+   * hover around him at a little distance, watching but never taking the ball. They are spread
+   * evenly around the teammate, in the order of their current bearing so their paths don't cross.
+   */
+  private assignAllyWatchers(): void {
+    this.allyWatchers.clear();
+    const n = this.defenders.length;
+    if (n === 0) return;
+    const count = Math.max(1, Math.ceil(n / 2));
+    const a = this.ally;
+    const bearing = (d: DefenderEntity) => Math.atan2(d.x - a.x, d.z - a.z);
+    const chosen = [...this.defenders]
+      .sort((p, q) => Math.hypot(p.x - a.x, p.z - a.z) - Math.hypot(q.x - a.x, q.z - a.z))
+      .slice(0, count)
+      .sort((p, q) => bearing(p) - bearing(q));
+    const start = bearing(chosen[0]);
+    chosen.forEach((d, k) => this.allyWatchers.set(d, start + (k * 2 * Math.PI) / count));
   }
 
   /** Moves the ball: dribbled by the carrier, or flying between the two teammates. */
@@ -1038,6 +1023,7 @@ export class GameEngine {
       this.carrierVz = 0;
       if (dist <= Math.max(step, 1.5)) {
         this.ballMode = toAlly ? 'ALLY' : 'PLAYER';
+        this.allyKeepTimer = 0;
         this.ballVisual.setTrailActive(false);
         this.ballY = GAME_CONSTANTS.BALL_RADIUS;
         if (!toAlly) {
@@ -1074,6 +1060,7 @@ export class GameEngine {
 
   /** Pass endpoints: from the current ball carrier to the other teammate. */
   private passEndpoints(): { from: Vec2; to: Vec2 } | null {
+    if (!this.settings.allyEnabled) return null;
     if (this.ballMode === 'PLAYER') {
       return { from: { x: this.playerX, z: this.playerZ }, to: { x: this.ally.x, z: this.ally.z } };
     }
@@ -1127,6 +1114,11 @@ export class GameEngine {
       this.ally.dirZ = Math.cos(facing);
     }
     this.ballMode = fromPlayer ? 'PASS_TO_ALLY' : 'PASS_TO_PLAYER';
+    if (fromPlayer) {
+      this.assignAllyWatchers();
+    } else {
+      this.allyWatchers.clear();
+    }
     this.ballVisual.setTrailActive(true);
     this.effects.spawnKickBurst(this.ballX, this.ballZ);
     this.sound.playKick();
@@ -1158,70 +1150,106 @@ export class GameEngine {
 
   private updateDefenders(dt: number): void {
     const enemySpeed = GAME_CONSTANTS.PLAYER_SPEED * (this.settings.enemySpeedPercent / 100);
+    // While the teammate holds the ball (or it is flying to him) the defenders do not chase the ball:
+    // half of them go and watch the teammate, the rest hold their ground.
+    const watchMode =
+      this.ballMode === 'PASS_TO_ALLY' ||
+      (this.ballMode === 'ALLY' && this.allyKeepTimer < GAME_CONSTANTS.ALLY_KEEP_SECONDS);
 
     for (let i = 0; i < this.defenders.length; i++) {
       const d = this.defenders[i];
+      let desVx = 0;
+      let desVz = 0;
+      let faceX = 0;
+      let faceZ = 1;
+      let proximity = 0;
 
-      // Primary vector directly chasing the ball (with tiny anticipation when far)
-      const dxBall = this.ballX - d.x;
-      const dzBall = this.ballZ - d.z;
-      const distToBall = Math.hypot(dxBall, dzBall);
-
-      // Only a whisper of anticipation (the old, stronger lead made cut-backs useless)
-      const leadFactor = Math.min(0.1, distToBall * 0.006);
-      const targetX = this.ballX + this.carrierVx * leadFactor;
-      const targetZ = this.ballZ + this.carrierVz * leadFactor;
-
-      let dirX = targetX - d.x;
-      let dirZ = targetZ - d.z;
-      const len = Math.hypot(dirX, dirZ);
-      if (len > 0.001) {
-        dirX /= len;
-        dirZ /= len;
-      }
-
-      // Gentle teammate separation so multiple defenders stay clearly readable and don't stack on top of each other
-      let sepX = 0;
-      let sepZ = 0;
-      const minSpacing = 2.15;
-      for (let j = 0; j < this.defenders.length; j++) {
-        if (i === j) continue;
-        const other = this.defenders[j];
-        const ox = d.x - other.x;
-        const oz = d.z - other.z;
-        const oDist = Math.hypot(ox, oz);
-        if (oDist > 0.001 && oDist < minSpacing) {
-          const push = (minSpacing - oDist) / minSpacing;
-          sepX += (ox / oDist) * push * 0.65;
-          sepZ += (oz / oDist) * push * 0.65;
+      if (watchMode) {
+        const slot = this.allyWatchers.get(d);
+        if (slot !== undefined) {
+          const th = slot + Math.sin(this.elapsed * 0.7 + i * 1.9) * 0.22; // slow, restless hovering
+          const tx = this.ally.x + Math.sin(th) * GAME_CONSTANTS.ALLY_WATCH_RADIUS;
+          const tz = this.ally.z + Math.cos(th) * GAME_CONSTANTS.ALLY_WATCH_RADIUS;
+          const dx = tx - d.x;
+          const dz = tz - d.z;
+          const dist = Math.hypot(dx, dz);
+          const speed = dist < 0.15 ? 0 : Math.min(enemySpeed, dist * 3.2); // ease in, then stop
+          if (dist > 0.001) {
+            desVx = (dx / dist) * speed;
+            desVz = (dz / dist) * speed;
+          }
         }
-      }
+        faceX = this.ally.x - d.x;
+        faceZ = this.ally.z - d.z;
+      } else {
+        // Primary vector directly chasing the ball (with tiny anticipation when far)
+        const dxBall = this.ballX - d.x;
+        const dzBall = this.ballZ - d.z;
+        const distToBall = Math.hypot(dxBall, dzBall);
 
-      dirX += sepX;
-      dirZ += sepZ;
-      const finalLen = Math.hypot(dirX, dirZ);
-      if (finalLen > 0.001) {
-        dirX /= finalLen;
-        dirZ /= finalLen;
+        // Only a whisper of anticipation (the old, stronger lead made cut-backs useless)
+        const leadFactor = Math.min(0.1, distToBall * 0.006);
+        const targetX = this.ballX + this.carrierVx * leadFactor;
+        const targetZ = this.ballZ + this.carrierVz * leadFactor;
+
+        let dirX = targetX - d.x;
+        let dirZ = targetZ - d.z;
+        const len = Math.hypot(dirX, dirZ);
+        if (len > 0.001) {
+          dirX /= len;
+          dirZ /= len;
+        }
+
+        // Gentle teammate separation so multiple defenders stay clearly readable and don't stack on top of each other
+        let sepX = 0;
+        let sepZ = 0;
+        const minSpacing = 2.15;
+        for (let j = 0; j < this.defenders.length; j++) {
+          if (i === j) continue;
+          const other = this.defenders[j];
+          const ox = d.x - other.x;
+          const oz = d.z - other.z;
+          const oDist = Math.hypot(ox, oz);
+          if (oDist > 0.001 && oDist < minSpacing) {
+            const push = (minSpacing - oDist) / minSpacing;
+            sepX += (ox / oDist) * push * 0.65;
+            sepZ += (oz / oDist) * push * 0.65;
+          }
+        }
+
+        dirX += sepX;
+        dirZ += sepZ;
+        const finalLen = Math.hypot(dirX, dirZ);
+        if (finalLen > 0.001) {
+          dirX /= finalLen;
+          dirZ /= finalLen;
+        }
+        desVx = dirX * enemySpeed;
+        desVz = dirZ * enemySpeed;
+        faceX = dirX;
+        faceZ = dirZ;
+        // Visual proximity tension ring when defender gets close to the ball
+        proximity = Math.max(0, 1 - (distToBall - 1.2) / 5.5);
       }
 
       // Small inertia: velocity eases toward the desired velocity instead of snapping to it, so a quick
       // change of direction (cut-back) leaves the defender a beat behind.
       const ease = Math.min(1, dt * GAME_CONSTANTS.ENEMY_INERTIA_RATE);
-      d.vx += (dirX * enemySpeed - d.vx) * ease;
-      d.vz += (dirZ * enemySpeed - d.vz) * ease;
+      d.vx += (desVx - d.vx) * ease;
+      d.vz += (desVz - d.vz) * ease;
       d.x = Math.max(-(PITCH.HALF_WIDTH - 0.5), Math.min(PITCH.HALF_WIDTH - 0.5, d.x + d.vx * dt));
       d.z = Math.max(PITCH.GOAL_LINE_Z + 1.0, Math.min(PITCH.HALFWAY_LINE_Z - 0.5, d.z + d.vz * dt));
 
       const velMag = Math.hypot(d.vx, d.vz);
-      const desiredFacing = velMag > 0.6 ? Math.atan2(d.vx, d.vz) : Math.atan2(dirX, dirZ);
+      const desiredFacing = velMag > 0.6 ? Math.atan2(d.vx, d.vz) : Math.atan2(faceX, faceZ);
       d.facing = lerpAngle(d.facing, desiredFacing, Math.min(1, dt * 12));
       d.actor.setPosition(d.x, d.z);
       d.actor.setFacingAngle(d.facing);
-      d.actor.setAnimState('run', this.settings.enemySpeedPercent / 100);
-
-      // Visual proximity tension ring when defender gets close to the ball
-      const proximity = Math.max(0, 1 - (distToBall - 1.2) / 5.5);
+      if (velMag > 0.9) {
+        d.actor.setAnimState('run', this.settings.enemySpeedPercent / 100);
+      } else {
+        d.actor.setAnimState('idle', 0);
+      }
       d.actor.setDangerHighlight(proximity);
     }
   }
@@ -1609,7 +1637,8 @@ export class GameEngine {
         outcome === 'STOLEN_GK' ||
         outcome === 'BLOCKED' ||
         outcome === 'SAVED' ||
-        outcome === 'PASS_CUT';
+        outcome === 'PASS_CUT' ||
+        outcome === 'KEEP_LOST';
       if (stoppedByPlayer) {
         this.sound.playWhistle();
       } else {

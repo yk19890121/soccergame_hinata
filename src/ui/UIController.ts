@@ -70,6 +70,7 @@ export class UIController {
     enemySpeedPercent: 75,
     cameraDynamicZoom: true,
     soundEnabled: true,
+    allyEnabled: true,
   };
   private lastSnapshot: EngineSnapshot | null = null;
   private lastFlashTelopId = 0;
@@ -125,6 +126,11 @@ export class UIController {
   private btnShootCompactEl!: HTMLButtonElement;
   private btnPassCompactEl!: HTMLButtonElement;
   private btnPassCircleEl!: HTMLButtonElement;
+  private centerPassWrapEl!: HTMLElement;
+  private keepTimerSecEl!: HTMLElement;
+  private keepTimerFillEl!: HTMLElement;
+  private keepTimerEl!: HTMLElement;
+  private btnPassCenterEl!: HTMLButtonElement;
   private btnCutInPassEl!: HTMLButtonElement;
   private btnClearRoutePlayEl!: HTMLButtonElement;
 
@@ -134,6 +140,7 @@ export class UIController {
   private titleSpeedReadoutEl!: HTMLElement;
   private titlePresetBtns: HTMLButtonElement[] = [];
   private titleCameraBtns: HTMLButtonElement[] = [];
+  private titleAllyBtns: HTMLButtonElement[] = [];
 
   private roundResultWrapEl!: HTMLElement;
   private roundResultCardEl!: HTMLElement;
@@ -157,6 +164,7 @@ export class UIController {
   private modalSpeedReadoutEl!: HTMLElement;
   private modalPresetBtns: HTMLButtonElement[] = [];
   private modalCameraBtns: HTMLButtonElement[] = [];
+  private modalAllyBtns: HTMLButtonElement[] = [];
 
   constructor(root: HTMLElement, actions: UIActions) {
     this.root = root;
@@ -175,6 +183,15 @@ export class UIController {
       joystickKnob: this.joystickKnobEl,
       shootButton: this.btnShootCircleEl,
     };
+  }
+
+  /** Countdown shown above the big pass button while the teammate holds the ball (null = nothing). */
+  public setAllyTimer(remainingSec: number | null): void {
+    if (remainingSec === null) return;
+    const total = 3;
+    this.keepTimerSecEl.textContent = remainingSec.toFixed(1);
+    this.keepTimerFillEl.style.width = `${Math.max(0, Math.min(1, remainingSec / total)) * 100}%`;
+    this.keepTimerEl.classList.toggle('is-urgent', remainingSec < 1);
   }
 
   public render(snapshot: EngineSnapshot): void {
@@ -253,6 +270,8 @@ export class UIController {
       this.cutInLanePillEl.classList.toggle('is-blocked', cutInLaneBlocked);
       this.cutInLanePillEl.classList.toggle('is-clear', !cutInLaneBlocked);
       // A blocked lane can still be tried, but the enemy on the line will take the ball
+      this.btnCutInPassEl.classList.toggle('hidden', !settings.allyEnabled);
+      this.shootCutInEl.classList.toggle('no-pass', !settings.allyEnabled);
       this.btnCutInPassEl.classList.toggle('is-risky', !passLaneOpen);
       (this.btnCutInPassEl.querySelector('.btn-cutin-inner') as HTMLElement).textContent = passLaneOpen
         ? TEXTS.CUTIN_BTN_PASS
@@ -332,8 +351,10 @@ export class UIController {
       this.btnShootCompactEl.classList.toggle('hidden', isTouchLayout || !playerHasBall);
       const canPass = ballMode === 'PLAYER' || ballMode === 'ALLY'; // not while a pass is in flight
       const risky = canPass && !passLaneOpen;
-      this.btnPassCircleEl.classList.toggle('hidden', !isTouchLayout);
-      this.btnPassCompactEl.classList.toggle('hidden', isTouchLayout);
+      const allyOn = settings.allyEnabled;
+      const allyHasBall = ballMode === 'ALLY';
+      this.btnPassCircleEl.classList.toggle('hidden', !allyOn || !isTouchLayout || allyHasBall);
+      this.btnPassCompactEl.classList.toggle('hidden', !allyOn || isTouchLayout || allyHasBall);
       [this.btnPassCircleEl, this.btnPassCompactEl].forEach((btn) => {
         btn.disabled = !canPass;
         btn.classList.toggle('is-blocked', !canPass);
@@ -342,6 +363,11 @@ export class UIController {
       this.btnClearRoutePlayEl.classList.toggle('hidden', !hasRoute);
       this.btnStopPlayEl.classList.remove('hidden');
     }
+
+    // 6b. Big centre pass button while the teammate has the ball
+    const showCenterPass = phase === 'PLAYING' && ballMode === 'ALLY' && settings.allyEnabled;
+    this.centerPassWrapEl.classList.toggle('hidden', !showCenterPass);
+    this.btnPassCenterEl.classList.toggle('is-risky', !passLaneOpen);
 
     // 7. Title overlay
     this.titleOverlayEl.classList.toggle('hidden', phase !== 'TITLE');
@@ -352,7 +378,8 @@ export class UIController {
         this.titleSpeedSliderEl,
         this.titleSpeedReadoutEl,
         this.titlePresetBtns,
-        this.titleCameraBtns
+        this.titleCameraBtns,
+        this.titleAllyBtns
       );
     }
 
@@ -407,7 +434,8 @@ export class UIController {
         this.modalSpeedSliderEl,
         this.modalSpeedReadoutEl,
         this.modalPresetBtns,
-        this.modalCameraBtns
+        this.modalCameraBtns,
+        this.modalAllyBtns
       );
     }
   }
@@ -491,7 +519,8 @@ export class UIController {
     slider: HTMLInputElement,
     readout: HTMLElement,
     presetBtns: HTMLButtonElement[],
-    cameraBtns: HTMLButtonElement[]
+    cameraBtns: HTMLButtonElement[],
+    allyBtns: HTMLButtonElement[]
   ): void {
     countBtns.forEach((btn) => {
       const val = Number(btn.dataset.count);
@@ -506,6 +535,9 @@ export class UIController {
     cameraBtns.forEach((btn) => {
       const isDynamic = btn.dataset.camera === 'dynamic';
       btn.classList.toggle('active', isDynamic === settings.cameraDynamicZoom);
+    });
+    allyBtns.forEach((btn) => {
+      btn.classList.toggle('active', (btn.dataset.ally === 'on') === settings.allyEnabled);
     });
   }
 
@@ -685,6 +717,20 @@ export class UIController {
 
     this.root.appendChild(bottomStack);
 
+    // Big pass button at the bottom centre: shown while the teammate holds the ball
+    this.centerPassWrapEl = document.createElement('div');
+    this.centerPassWrapEl.className = 'center-pass-wrap hidden';
+    this.centerPassWrapEl.innerHTML = `
+      <div id="keep-timer" class="keep-timer" role="timer">
+        <div class="kt-label">${TEXTS.KEEP_TIMER_LABEL} <b id="kt-sec">3.0</b>${TEXTS.KEEP_TIMER_UNIT}</div>
+        <div class="kt-bar"><i id="kt-fill"></i></div>
+      </div>
+      <button type="button" id="btn-pass-center" class="btn-pass-center">
+        <span class="bpc-arrow" aria-hidden="true">➜</span>${TEXTS.BTN_PASS}
+      </button>
+    `;
+    this.root.appendChild(this.centerPassWrapEl);
+
     // 6. Title / menu screen (Pawapuro-style: glossy blue UI, card options, characters at the sides)
     this.titleOverlayEl = document.createElement('section');
     this.titleOverlayEl.className = 'menu-screen';
@@ -800,6 +846,10 @@ export class UIController {
     this.btnShootCompactEl = this.root.querySelector('#btn-shoot-compact')!;
     this.btnPassCompactEl = this.root.querySelector('#btn-pass-compact')!;
     this.btnPassCircleEl = this.root.querySelector('#btn-pass-circle')!;
+    this.btnPassCenterEl = this.root.querySelector('#btn-pass-center')!;
+    this.keepTimerEl = this.root.querySelector('#keep-timer')!;
+    this.keepTimerSecEl = this.root.querySelector('#kt-sec')!;
+    this.keepTimerFillEl = this.root.querySelector('#kt-fill')!;
     this.btnCutInPassEl = this.root.querySelector('#btn-cutin-pass')!;
     this.btnClearRoutePlayEl = this.root.querySelector('#btn-clear-route-play')!;
 
@@ -808,6 +858,7 @@ export class UIController {
     this.titleSpeedReadoutEl = this.root.querySelector('#title-speed-readout')!;
     this.titlePresetBtns = Array.from(this.root.querySelectorAll('#title-speed-presets .preset-pill'));
     this.titleCameraBtns = Array.from(this.root.querySelectorAll('#title-camera-mode .preset-pill'));
+    this.titleAllyBtns = Array.from(this.root.querySelectorAll('#title-ally-mode .preset-pill'));
 
     this.roundResultCardEl = this.root.querySelector('#round-result-card')!;
     this.roundGoalTelopEl = this.root.querySelector('#round-goal-telop')!;
@@ -828,6 +879,7 @@ export class UIController {
     this.modalSpeedReadoutEl = this.root.querySelector('#modal-speed-readout')!;
     this.modalPresetBtns = Array.from(this.root.querySelectorAll('#modal-speed-presets .preset-pill'));
     this.modalCameraBtns = Array.from(this.root.querySelectorAll('#modal-camera-mode .preset-pill'));
+    this.modalAllyBtns = Array.from(this.root.querySelectorAll('#modal-ally-mode .preset-pill'));
 
     this.bindEvents();
   }
@@ -857,6 +909,12 @@ export class UIController {
     this.titleCameraBtns.forEach((btn) => {
       btn.addEventListener('click', () => {
         this.actions.onSettingsChange({ cameraDynamicZoom: btn.dataset.camera === 'dynamic' });
+      });
+    });
+
+    this.titleAllyBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.actions.onSettingsChange({ allyEnabled: btn.dataset.ally === 'on' });
       });
     });
 
@@ -912,7 +970,7 @@ export class UIController {
       this.actions.onShoot();
     });
 
-    [this.btnPassCompactEl, this.btnPassCircleEl].forEach((btn) => {
+    [this.btnPassCompactEl, this.btnPassCircleEl, this.btnPassCenterEl].forEach((btn) => {
       btn.addEventListener('click', () => {
         blurActive();
         this.actions.onPass();
@@ -1000,6 +1058,13 @@ export class UIController {
       });
     });
 
+    this.modalAllyBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.modalDraft.allyEnabled = btn.dataset.ally === 'on';
+        if (this.lastSnapshot) this.render(this.lastSnapshot);
+      });
+    });
+
     this.root.querySelector('#btn-modal-restart')!.addEventListener('click', () => {
       blurActive();
       this.settingsModalOpen = false;
@@ -1014,6 +1079,7 @@ export class UIController {
           enemySpeedPercent: this.modalDraft.enemySpeedPercent,
           enemyCount: this.modalDraft.enemyCount,
           cameraDynamicZoom: this.modalDraft.cameraDynamicZoom,
+          allyEnabled: this.modalDraft.allyEnabled,
         });
       }
     });
