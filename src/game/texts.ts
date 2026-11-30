@@ -81,6 +81,10 @@ export const TEXTS = {
   PLAYING_HINT_MANUAL_TOUCH: 'あいてる スペースへ ドリブルしよう',
   PLAYING_HINT_ROUTE: 'あぶない ときは ストップを おそう',
   PAUSED_BADGE: 'ストップちゅう',
+  PAUSED_BADGE_PASS: 'パスの じゅんび',
+  BTN_PASS_AND_GO: 'パスを だして つづける',
+  PAUSED_HINT_PASS_EMPTY: 'パスと いっしょに はしる せんを ひこう',
+  PAUSED_HINT_PASS_SET: 'パスを だして つづける！を おそう',
   PAUSED_HINT_EMPTY: 'ここから せんを ひこう',
   PAUSED_HINT_ROUTE_SET: 'つづける！を おそう',
 
