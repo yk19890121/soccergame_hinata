@@ -1398,24 +1398,27 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
+  gap: 2px;
 }
 
 .keep-timer {
-  width: clamp(150px, 15vw, 210px);
-  padding: 4px 10px 6px;
-  border-radius: 14px;
-  background: linear-gradient(180deg, #0f3a7a, #08224f);
-  border: 3px solid #8fd3ff;
-  box-shadow: 0 4px 0 rgba(0, 20, 60, 0.5);
+  /* plain outlined text: no plate, no bar, so the pitch stays visible */
+  padding: 0;
+  background: none;
+  border: none;
+  box-shadow: none;
   color: #fff;
   text-align: center;
+  pointer-events: none;
 }
 
 .kt-label {
   font-weight: 900;
-  font-size: clamp(0.78rem, 1.1vw, 0.92rem);
-  letter-spacing: 0.03em;
+  font-size: clamp(0.9rem, 1.3vw, 1.1rem);
+  letter-spacing: 0.04em;
+  -webkit-text-stroke: 4px #0a2a66;
+  paint-order: stroke fill;
+  text-shadow: 0 2px 0 #0a2a66;
 }
 
 .kt-label b {
@@ -1425,32 +1428,18 @@
   font-variant-numeric: tabular-nums;
 }
 
-.kt-bar {
-  margin-top: 3px;
-  height: 9px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.25);
-  overflow: hidden;
-}
+.kt-bar { display: none; }
 
-.kt-bar i {
-  display: block;
-  width: 100%;
-  height: 100%;
-  border-radius: 999px;
-  background: linear-gradient(180deg, #ffe48a, #ff9a14);
-}
-
-.keep-timer.is-urgent {
-  background: linear-gradient(180deg, #b3203f, #6d0f24);
-  border-color: #ffd0da;
+.keep-timer.is-urgent .kt-label {
+  -webkit-text-stroke-color: #6d0f24;
+  text-shadow: 0 2px 0 #6d0f24;
   animation: urgentBlink 0.5s ease-in-out infinite;
 }
 
-.keep-timer.is-urgent .kt-bar i { background: linear-gradient(180deg, #ffb3c0, #ff3b5c); }
+.keep-timer.is-urgent .kt-label b { color: #ff8aa0; }
 
 @keyframes urgentBlink {
-  50% { transform: scale(1.05); }
+  50% { transform: scale(1.1); }
 }
 
 /* Cut-in without the teammate: two choices as before */
