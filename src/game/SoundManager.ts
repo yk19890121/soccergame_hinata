@@ -220,4 +220,48 @@ export class SoundManager {
       osc.stop(now + n.t + n.d + 0.02);
     });
   }
+
+  /** Snappy anime-style cut-in flash sound ("Shakiin!") */
+  public playCutIn(): void {
+    const ctx = this.getContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    // Bright dual rising metallic shimmer
+    const tones = [
+      { f0: 660, f1: 1320, delay: 0, dur: 0.16, vol: 0.16 },
+      { f0: 990, f1: 1980, delay: 0.04, dur: 0.22, vol: 0.12 },
+    ];
+    for (const t of tones) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(t.f0, now + t.delay);
+      osc.frequency.exponentialRampToValueAtTime(t.f1, now + t.delay + t.dur);
+      gain.gain.setValueAtTime(0.001, now + t.delay);
+      gain.gain.linearRampToValueAtTime(t.vol, now + t.delay + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + t.delay + t.dur);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(now + t.delay);
+      osc.stop(now + t.delay + t.dur + 0.02);
+    }
+
+    // Short whoosh burst
+    const bufLen = Math.floor(ctx.sampleRate * 0.16);
+    const buf = ctx.createBuffer(1, bufLen, ctx.sampleRate);
+    const ch = buf.getChannelData(0);
+    for (let i = 0; i < bufLen; i++) {
+      ch[i] = (Math.random() * 2 - 1) * (1 - i / bufLen);
+    }
+    const noise = ctx.createBufferSource();
+    noise.buffer = buf;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'highpass';
+    filter.frequency.setValueAtTime(1400, now);
+    const nGain = ctx.createGain();
+    nGain.gain.setValueAtTime(0.11, now);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+    noise.connect(filter).connect(nGain).connect(ctx.destination);
+    noise.start(now);
+  }
 }

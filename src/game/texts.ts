@@ -66,6 +66,15 @@ export const TEXTS = {
   PAUSED_HINT_EMPTY: 'いまの ばしょから あたらしい せんを ひけるよ！ きめたら「つづける！」を おそう！',
   PAUSED_HINT_ROUTE_SET: 'あたらしい コース オッケー！「つづける！」で もういちど はしりだすよ！',
 
+  // Shoot Cut-In action & Flash Telops (Power-Pro / PawaSaka arcade style)
+  CUTIN_TELOP: 'シュート チャンス！！',
+  CUTIN_BTN_SHOOT: 'シュートを うつ！',
+  CUTIN_BTN_WAIT: 'まだ うたない',
+  CUTIN_LANE_CLEAR: 'コースが あいてるよ！ いまが チャンス！',
+  CUTIN_LANE_BLOCKED: 'てきが まえに いるよ！ ドリブルで かわそう！',
+  FLASH_KICKOFF: 'キックオフ！！',
+  FLASH_SHOOT: 'ドライブ シュート！！',
+
   // HUD
   HUD_CHALLENGE_PREFIX: 'チャレンジ',
   HUD_GOALS_LABEL: 'ゴール',

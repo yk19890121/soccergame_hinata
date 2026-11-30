@@ -2,12 +2,15 @@ import type { EngineSnapshot } from '../game/GameEngine';
 import type { GameSettings } from '../game/types';
 import { describeRelativeSpeed, TEXTS } from '../game/texts';
 import { getTitleForScore } from '../game/titles';
+import { renderCutInPortraitMarkup } from './CutInPortrait';
 
 export interface UIActions {
   onStart: () => void;
   onKickoff: () => void;
   onPause: () => void;
   onResume: () => void;
+  onCutInShoot: () => void;
+  onCutInWait: () => void;
   onClearRoute: () => void;
   onShoot: () => void;
   onNextRound: () => void;
@@ -17,8 +20,9 @@ export interface UIActions {
 }
 
 /**
- * Manages all HTML UI overlays strictly in Japanese Hiragana & Katakana.
- * Non-modal gameplay & paused controls preserve direct pointer/touch access to the 3D grass pitch.
+ * Manages all HTML UI overlays strictly in Japanese Hiragana & Katakana
+ * with PawaSaka-inspired broadcast scoreboard HUD, slanted outlined telops,
+ * and diagonal anime shoot cut-in decision action.
  */
 export class UIController {
   private readonly root: HTMLElement;
@@ -32,6 +36,8 @@ export class UIController {
     soundEnabled: true,
   };
   private lastSnapshot: EngineSnapshot | null = null;
+  private lastFlashTelopId = 0;
+  private flashHideTimer: number | null = null;
 
   // Cached DOM references
   private topHudEl!: HTMLElement;
@@ -41,6 +47,12 @@ export class UIController {
   private hudMetaEl!: HTMLElement;
   private btnSoundEl!: HTMLButtonElement;
   private pausedBadgeWrapEl!: HTMLElement;
+
+  private flashTelopWrapEl!: HTMLElement;
+  private flashTelopTextEl!: HTMLElement;
+
+  private shootCutInEl!: HTMLElement;
+  private cutInLanePillEl!: HTMLElement;
 
   private hintStripWrapEl!: HTMLElement;
   private hintStripEl!: HTMLElement;
@@ -109,10 +121,20 @@ export class UIController {
 
   public render(snapshot: EngineSnapshot): void {
     this.lastSnapshot = snapshot;
-    const { phase, roundIndex, totalRounds, records, lastOutcome, settings, hasRoute, isTouchLayout } =
-      snapshot;
+    const {
+      phase,
+      roundIndex,
+      totalRounds,
+      records,
+      lastOutcome,
+      settings,
+      hasRoute,
+      isTouchLayout,
+      cutInLaneBlocked,
+      flashTelop,
+    } = snapshot;
 
-    // 1. Top HUD visibility & content
+    // 1. Top Broadcast Scoreboard HUD
     const showHud = phase !== 'TITLE';
     this.topHudEl.classList.toggle('hidden', !showHud);
     if (showHud) {
@@ -130,7 +152,34 @@ export class UIController {
     // Paused status badge near top center
     this.pausedBadgeWrapEl.classList.toggle('hidden', phase !== 'PAUSED');
 
-    // 2. Contextual hint strip
+    // Flash action telop ("キックオフ！！" / "ドライブ シュート！！")
+    if (flashTelop && flashTelop.id !== this.lastFlashTelopId) {
+      this.lastFlashTelopId = flashTelop.id;
+      this.showFlashTelop(flashTelop.text, flashTelop.tone);
+    } else if (phase === 'TITLE' || phase === 'READY' || phase === 'PAUSED' || phase === 'SHOOT_CUTIN') {
+      this.hideFlashTelop();
+    }
+
+    // 2. Shoot Cut-In Action Overlay (PawaSaka diagonal strip!)
+    const showCutIn = phase === 'SHOOT_CUTIN';
+    const wasCutInHidden = this.shootCutInEl.classList.contains('hidden');
+    this.shootCutInEl.classList.toggle('hidden', !showCutIn);
+    if (showCutIn) {
+      this.cutInLanePillEl.textContent = cutInLaneBlocked
+        ? `⚠ ${TEXTS.CUTIN_LANE_BLOCKED}`
+        : `✨ ${TEXTS.CUTIN_LANE_CLEAR}`;
+      this.cutInLanePillEl.classList.toggle('is-blocked', cutInLaneBlocked);
+      this.cutInLanePillEl.classList.toggle('is-clear', !cutInLaneBlocked);
+
+      // Re-trigger snappy slide-in animation every time the cut-in opens
+      if (wasCutInHidden) {
+        this.shootCutInEl.classList.remove('animate-in');
+        void this.shootCutInEl.offsetWidth;
+        this.shootCutInEl.classList.add('animate-in');
+      }
+    }
+
+    // 3. Contextual hint strip
     const showHint = phase === 'READY' || phase === 'PLAYING' || phase === 'PAUSED';
     this.hintStripWrapEl.classList.toggle('hidden', !showHint);
     if (phase === 'READY') {
@@ -158,15 +207,15 @@ export class UIController {
           : TEXTS.PLAYING_HINT_MANUAL;
     }
 
-    // 3. Ready action bar (Kickoff + Clear Line)
+    // 4. Ready action bar (Kickoff + Clear Line)
     this.readyBarEl.classList.toggle('hidden', phase !== 'READY');
     this.btnClearRouteReadyEl.classList.toggle('hidden', !hasRoute);
 
-    // 4. Paused action bar (Clear Line + Resume from current spot)
+    // 5. Paused action bar (Clear Line + Resume from current spot)
     this.pausedBarEl.classList.toggle('hidden', phase !== 'PAUSED');
     this.btnClearRoutePausedEl.classList.toggle('hidden', !hasRoute);
 
-    // 5. Playing controls (Mobile stick + stop + shoot / Desktop stop + shoot)
+    // 6. Playing controls (Mobile stick + stop + shoot / Desktop stop + shoot)
     const showPlayControls = phase === 'PLAYING';
     this.playControlsEl.classList.toggle('hidden', !showPlayControls);
     if (showPlayControls) {
@@ -177,7 +226,7 @@ export class UIController {
       this.btnStopPlayEl.classList.remove('hidden');
     }
 
-    // 6. Title overlay
+    // 7. Title overlay
     this.titleOverlayEl.classList.toggle('hidden', phase !== 'TITLE');
     if (phase === 'TITLE') {
       this.syncSettingsControls(
@@ -190,7 +239,7 @@ export class UIController {
       );
     }
 
-    // 7. Round Result banner
+    // 8. Round Result telop banner
     this.roundResultWrapEl.classList.toggle('hidden', phase !== 'ROUND_RESULT');
     if (phase === 'ROUND_RESULT' && lastOutcome) {
       const copy = TEXTS.OUTCOMES[lastOutcome];
@@ -202,7 +251,7 @@ export class UIController {
         roundIndex + 1 >= totalRounds ? TEXTS.BTN_SEE_RESULT : TEXTS.BTN_NEXT_ROUND;
     }
 
-    // 8. Final Result screen
+    // 9. Final Result screen
     this.finalOverlayEl.classList.toggle('hidden', phase !== 'FINAL_RESULT');
     if (phase === 'FINAL_RESULT') {
       const goals = records.filter((r) => r.success).length;
@@ -219,7 +268,7 @@ export class UIController {
       );
     }
 
-    // 9. In-game settings modal
+    // 10. In-game settings modal
     this.settingsModalEl.classList.toggle('hidden', !this.settingsModalOpen);
     if (this.settingsModalOpen) {
       this.syncSettingsControls(
@@ -231,6 +280,30 @@ export class UIController {
         this.modalCameraBtns
       );
     }
+  }
+
+  private showFlashTelop(text: string, tone: 'kickoff' | 'shoot'): void {
+    if (this.flashHideTimer !== null) {
+      window.clearTimeout(this.flashHideTimer);
+    }
+    this.flashTelopTextEl.textContent = text;
+    this.flashTelopWrapEl.classList.remove('hidden', 'tone-kickoff', 'tone-shoot', 'active');
+    this.flashTelopWrapEl.classList.add(tone === 'shoot' ? 'tone-shoot' : 'tone-kickoff');
+    void this.flashTelopWrapEl.offsetWidth;
+    this.flashTelopWrapEl.classList.add('active');
+
+    this.flashHideTimer = window.setTimeout(() => {
+      this.hideFlashTelop();
+    }, 1400);
+  }
+
+  private hideFlashTelop(): void {
+    if (this.flashHideTimer !== null) {
+      window.clearTimeout(this.flashHideTimer);
+      this.flashHideTimer = null;
+    }
+    this.flashTelopWrapEl.classList.remove('active');
+    this.flashTelopWrapEl.classList.add('hidden');
   }
 
   private renderPips(
@@ -282,10 +355,10 @@ export class UIController {
   }
 
   private buildDOM(): void {
-    // --- Top section wrapper (HUD + Paused status badge) ---
+    // --- Top section wrapper (Broadcast HUD + Paused badge) ---
     const topStack = document.createElement('div');
 
-    // 1. Top HUD
+    // 1. Top Broadcast Scoreboard HUD
     this.topHudEl = document.createElement('header');
     this.topHudEl.className = 'top-hud hidden';
     this.topHudEl.innerHTML = `
@@ -310,10 +383,53 @@ export class UIController {
 
     this.root.appendChild(topStack);
 
+    // Non-blocking action flash telop (Kickoff / Drive Shoot!)
+    this.flashTelopWrapEl = document.createElement('div');
+    this.flashTelopWrapEl.id = 'flash-telop-wrap';
+    this.flashTelopWrapEl.className = 'flash-telop-wrap hidden';
+    this.flashTelopWrapEl.innerHTML = `
+      <div class="flash-telop-streak"></div>
+      <div id="flash-telop-text" class="arcade-telop flash-telop-text"></div>
+    `;
+    this.root.appendChild(this.flashTelopWrapEl);
+
+    // --- Shoot Cut-In Action Overlay (PawaSaka diagonal speed-line strip!) ---
+    this.shootCutInEl = document.createElement('section');
+    this.shootCutInEl.id = 'shoot-cutin-overlay';
+    this.shootCutInEl.className = 'shoot-cutin-overlay hidden';
+    this.shootCutInEl.innerHTML = `
+      <div class="cutin-stage">
+        <div class="cutin-telop-row">
+          <div id="cutin-telop-text" class="arcade-telop cutin-telop">${TEXTS.CUTIN_TELOP}</div>
+        </div>
+
+        <div class="cutin-band-frame">
+          <div class="cutin-band">
+            <div class="cutin-speedlines"></div>
+            <div class="cutin-starburst"></div>
+            <div class="cutin-band-content">
+              <div class="cutin-portrait-slot">
+                ${renderCutInPortraitMarkup()}
+              </div>
+              <div class="cutin-info-slot">
+                <div id="cutin-lane-pill" class="cutin-lane-pill"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="cutin-choices">
+          <button type="button" id="btn-cutin-shoot" class="btn-cutin-shoot">⚽ ${TEXTS.CUTIN_BTN_SHOOT}</button>
+          <button type="button" id="btn-cutin-wait" class="btn-cutin-wait">↩ ${TEXTS.CUTIN_BTN_WAIT}</button>
+        </div>
+      </div>
+    `;
+    this.root.appendChild(this.shootCutInEl);
+
     // --- Bottom section wrapper (Hint strip + Ready bar + Paused bar + Playing controls) ---
     const bottomStack = document.createElement('div');
 
-    // 2. Hint strip (compactly anchored above bottom action bar)
+    // 2. Hint strip
     this.hintStripWrapEl = document.createElement('div');
     this.hintStripWrapEl.className = 'hint-strip-wrap hidden';
     this.hintStripEl = document.createElement('div');
@@ -362,90 +478,92 @@ export class UIController {
 
     this.root.appendChild(bottomStack);
 
-    // 6. Title & Start Overlay
+    // 6. Title & Start Overlay (with PawaSaka diagonal yellow-stripe sports header!)
     this.titleOverlayEl = document.createElement('section');
     this.titleOverlayEl.className = 'overlay-backdrop';
     this.titleOverlayEl.innerHTML = `
-      <div class="card">
-        <div class="title-header">
+      <div class="card card-arcade">
+        <div class="title-stripe-banner">
           <span class="title-tag">⚽ ${TEXTS.TITLE_BADGE}</span>
-          <h1>${TEXTS.APP_TITLE}</h1>
+          <h1 class="arcade-title-heading">${TEXTS.APP_TITLE}</h1>
           <p class="title-subtitle">${TEXTS.APP_SUBTITLE}</p>
         </div>
 
-        <div class="settings-panel">
-          <div class="setting-block">
-            <div class="setting-label-row">
-              <span class="setting-label">${TEXTS.LABEL_ENEMY_COUNT}</span>
-              <span class="setting-note">${TEXTS.LABEL_ENEMY_COUNT_NOTE}</span>
+        <div class="card-body">
+          <div class="settings-panel">
+            <div class="setting-block">
+              <div class="setting-label-row">
+                <span class="setting-label">${TEXTS.LABEL_ENEMY_COUNT}</span>
+                <span class="setting-note">${TEXTS.LABEL_ENEMY_COUNT_NOTE}</span>
+              </div>
+              <div id="title-enemy-count" class="enemy-count-grid">
+                ${[1, 2, 3, 4, 5]
+                  .map(
+                    (n) =>
+                      `<button type="button" class="count-pill" data-count="${n}">${n}${TEXTS.UNIT_PEOPLE}</button>`
+                  )
+                  .join('')}
+              </div>
             </div>
-            <div id="title-enemy-count" class="enemy-count-grid">
-              ${[1, 2, 3, 4, 5]
-                .map(
-                  (n) =>
-                    `<button type="button" class="count-pill" data-count="${n}">${n}${TEXTS.UNIT_PEOPLE}</button>`
-                )
-                .join('')}
+
+            <div class="setting-block">
+              <div class="setting-label-row">
+                <span class="setting-label">${TEXTS.LABEL_ENEMY_SPEED}</span>
+                <span id="title-speed-readout" class="speed-readout"></span>
+              </div>
+              <input
+                id="title-speed-slider"
+                class="speed-slider"
+                type="range"
+                min="50"
+                max="130"
+                step="5"
+                value="75"
+                aria-label="${TEXTS.LABEL_ENEMY_SPEED}"
+              />
+              <div id="title-speed-presets" class="speed-presets">
+                ${TEXTS.SPEED_PRESETS.map(
+                  (p) =>
+                    `<button type="button" class="preset-pill" data-speed="${p.percent}">${p.label}（${p.percent}%）</button>`
+                ).join('')}
+              </div>
+            </div>
+
+            <div class="setting-block">
+              <div class="setting-label-row">
+                <span class="setting-label">${TEXTS.LABEL_CAMERA_WORK}</span>
+              </div>
+              <div id="title-camera-mode" class="camera-toggle-grid">
+                <button type="button" class="preset-pill" data-camera="dynamic">${TEXTS.CAMERA_DYNAMIC_ON}</button>
+                <button type="button" class="preset-pill" data-camera="fixed">${TEXTS.CAMERA_DYNAMIC_OFF}</button>
+              </div>
             </div>
           </div>
 
-          <div class="setting-block">
-            <div class="setting-label-row">
-              <span class="setting-label">${TEXTS.LABEL_ENEMY_SPEED}</span>
-              <span id="title-speed-readout" class="speed-readout"></span>
-            </div>
-            <input
-              id="title-speed-slider"
-              class="speed-slider"
-              type="range"
-              min="50"
-              max="130"
-              step="5"
-              value="75"
-              aria-label="${TEXTS.LABEL_ENEMY_SPEED}"
-            />
-            <div id="title-speed-presets" class="speed-presets">
-              ${TEXTS.SPEED_PRESETS.map(
-                (p) =>
-                  `<button type="button" class="preset-pill" data-speed="${p.percent}">${p.label}（${p.percent}%）</button>`
-              ).join('')}
-            </div>
+          <div class="controls-guide">
+            <p class="controls-guide-title">${TEXTS.CONTROLS_TITLE}</p>
+            <ul>
+              <li>${TEXTS.CONTROL_PC_MOVE}</li>
+              <li>${TEXTS.CONTROL_PC_SHOOT}</li>
+              <li>${TEXTS.CONTROL_MOUSE_DRAW}</li>
+              <li>${TEXTS.CONTROL_TOUCH}</li>
+            </ul>
           </div>
 
-          <div class="setting-block">
-            <div class="setting-label-row">
-              <span class="setting-label">${TEXTS.LABEL_CAMERA_WORK}</span>
-            </div>
-            <div id="title-camera-mode" class="camera-toggle-grid">
-              <button type="button" class="preset-pill" data-camera="dynamic">${TEXTS.CAMERA_DYNAMIC_ON}</button>
-              <button type="button" class="preset-pill" data-camera="fixed">${TEXTS.CAMERA_DYNAMIC_OFF}</button>
-            </div>
+          <div class="card-actions">
+            <button type="button" id="btn-start-game" class="btn-primary">▶ ${TEXTS.BTN_START}</button>
           </div>
-        </div>
-
-        <div class="controls-guide">
-          <p class="controls-guide-title">${TEXTS.CONTROLS_TITLE}</p>
-          <ul>
-            <li>${TEXTS.CONTROL_PC_MOVE}</li>
-            <li>${TEXTS.CONTROL_PC_SHOOT}</li>
-            <li>${TEXTS.CONTROL_MOUSE_DRAW}</li>
-            <li>${TEXTS.CONTROL_TOUCH}</li>
-          </ul>
-        </div>
-
-        <div class="card-actions">
-          <button type="button" id="btn-start-game" class="btn-primary">▶ ${TEXTS.BTN_START}</button>
         </div>
       </div>
     `;
     this.root.appendChild(this.titleOverlayEl);
 
-    // 7. Round Result Banner
+    // 7. Round Result Banner (PawaSaka slanted arcade telop banner!)
     this.roundResultWrapEl = document.createElement('div');
     this.roundResultWrapEl.className = 'round-result-wrap hidden';
     this.roundResultWrapEl.innerHTML = `
       <div id="round-result-card" class="round-result-card">
-        <h2 id="round-result-headline" class="result-headline"></h2>
+        <h2 id="round-result-headline" class="arcade-telop result-headline"></h2>
         <p id="round-result-sub" class="result-sub"></p>
         <div class="card-actions">
           <button type="button" id="btn-next-round" class="btn-primary"></button>
@@ -458,24 +576,29 @@ export class UIController {
     this.finalOverlayEl = document.createElement('section');
     this.finalOverlayEl.className = 'overlay-backdrop hidden';
     this.finalOverlayEl.innerHTML = `
-      <div class="card">
-        <div id="final-badge-emoji" class="final-badge-emoji"></div>
-        <p class="final-header">${TEXTS.FINAL_HEADER}</p>
-        <div id="final-score-big" class="final-score-big"></div>
-        <div id="final-pips-row" class="final-pips-row"></div>
-
-        <div class="title-award-box">
-          <div class="title-award-label">${TEXTS.FINAL_TITLE_LABEL}</div>
-          <h2 id="final-title-name" class="title-award-name"></h2>
-          <div id="final-stars" class="title-award-stars"></div>
-          <p id="final-comment" class="title-award-comment"></p>
+      <div class="card card-arcade">
+        <div class="title-stripe-banner final-stripe-banner">
+          <div id="final-badge-emoji" class="final-badge-emoji"></div>
+          <p class="final-header">${TEXTS.FINAL_HEADER}</p>
+          <div id="final-score-big" class="final-score-big"></div>
         </div>
 
-        <div id="final-setting-summary" class="final-setting-summary"></div>
+        <div class="card-body">
+          <div id="final-pips-row" class="final-pips-row"></div>
 
-        <div class="card-actions">
-          <button type="button" id="btn-play-again" class="btn-primary">⚽ ${TEXTS.BTN_PLAY_AGAIN}</button>
-          <button type="button" id="btn-change-settings" class="btn-secondary">⚙ ${TEXTS.BTN_CHANGE_SETTINGS}</button>
+          <div class="title-award-box">
+            <div class="title-award-label">${TEXTS.FINAL_TITLE_LABEL}</div>
+            <h2 id="final-title-name" class="arcade-telop title-award-name"></h2>
+            <div id="final-stars" class="title-award-stars"></div>
+            <p id="final-comment" class="title-award-comment"></p>
+          </div>
+
+          <div id="final-setting-summary" class="final-setting-summary"></div>
+
+          <div class="card-actions">
+            <button type="button" id="btn-play-again" class="btn-primary">⚽ ${TEXTS.BTN_PLAY_AGAIN}</button>
+            <button type="button" id="btn-change-settings" class="btn-secondary">⚙ ${TEXTS.BTN_CHANGE_SETTINGS}</button>
+          </div>
         </div>
       </div>
     `;
@@ -485,61 +608,65 @@ export class UIController {
     this.settingsModalEl = document.createElement('section');
     this.settingsModalEl.className = 'overlay-backdrop hidden';
     this.settingsModalEl.innerHTML = `
-      <div class="card">
-        <h2 style="margin: 0 0 14px; font-size: 1.35rem; font-weight: 900;">⚙ ${TEXTS.SETTINGS_HEADER}</h2>
-        <div class="settings-panel">
-          <div class="setting-block">
-            <div class="setting-label-row">
-              <span class="setting-label">${TEXTS.LABEL_ENEMY_COUNT}</span>
-              <span class="setting-note">${TEXTS.LABEL_ENEMY_COUNT_NOTE}</span>
-            </div>
-            <div id="modal-enemy-count" class="enemy-count-grid">
-              ${[1, 2, 3, 4, 5]
-                .map(
-                  (n) =>
-                    `<button type="button" class="count-pill" data-count="${n}">${n}${TEXTS.UNIT_PEOPLE}</button>`
-                )
-                .join('')}
-            </div>
-          </div>
-
-          <div class="setting-block">
-            <div class="setting-label-row">
-              <span class="setting-label">${TEXTS.LABEL_ENEMY_SPEED}</span>
-              <span id="modal-speed-readout" class="speed-readout"></span>
-            </div>
-            <input
-              id="modal-speed-slider"
-              class="speed-slider"
-              type="range"
-              min="50"
-              max="130"
-              step="5"
-              value="75"
-              aria-label="${TEXTS.LABEL_ENEMY_SPEED}"
-            />
-            <div id="modal-speed-presets" class="speed-presets">
-              ${TEXTS.SPEED_PRESETS.map(
-                (p) =>
-                  `<button type="button" class="preset-pill" data-speed="${p.percent}">${p.label}（${p.percent}%）</button>`
-              ).join('')}
-            </div>
-          </div>
-
-          <div class="setting-block">
-            <div class="setting-label-row">
-              <span class="setting-label">${TEXTS.LABEL_CAMERA_WORK}</span>
-            </div>
-            <div id="modal-camera-mode" class="camera-toggle-grid">
-              <button type="button" class="preset-pill" data-camera="dynamic">${TEXTS.CAMERA_DYNAMIC_ON}</button>
-              <button type="button" class="preset-pill" data-camera="fixed">${TEXTS.CAMERA_DYNAMIC_OFF}</button>
-            </div>
-          </div>
+      <div class="card card-arcade">
+        <div class="title-stripe-banner modal-stripe-banner">
+          <h2 class="arcade-modal-heading">⚙ ${TEXTS.SETTINGS_HEADER}</h2>
         </div>
+        <div class="card-body">
+          <div class="settings-panel">
+            <div class="setting-block">
+              <div class="setting-label-row">
+                <span class="setting-label">${TEXTS.LABEL_ENEMY_COUNT}</span>
+                <span class="setting-note">${TEXTS.LABEL_ENEMY_COUNT_NOTE}</span>
+              </div>
+              <div id="modal-enemy-count" class="enemy-count-grid">
+                ${[1, 2, 3, 4, 5]
+                  .map(
+                    (n) =>
+                      `<button type="button" class="count-pill" data-count="${n}">${n}${TEXTS.UNIT_PEOPLE}</button>`
+                  )
+                  .join('')}
+              </div>
+            </div>
 
-        <div class="card-actions">
-          <button type="button" id="btn-modal-restart" class="btn-primary">${TEXTS.BTN_APPLY_AND_RESTART}</button>
-          <button type="button" id="btn-modal-close" class="btn-secondary">${TEXTS.BTN_CLOSE}</button>
+            <div class="setting-block">
+              <div class="setting-label-row">
+                <span class="setting-label">${TEXTS.LABEL_ENEMY_SPEED}</span>
+                <span id="modal-speed-readout" class="speed-readout"></span>
+              </div>
+              <input
+                id="modal-speed-slider"
+                class="speed-slider"
+                type="range"
+                min="50"
+                max="130"
+                step="5"
+                value="75"
+                aria-label="${TEXTS.LABEL_ENEMY_SPEED}"
+              />
+              <div id="modal-speed-presets" class="speed-presets">
+                ${TEXTS.SPEED_PRESETS.map(
+                  (p) =>
+                    `<button type="button" class="preset-pill" data-speed="${p.percent}">${p.label}（${p.percent}%）</button>`
+                ).join('')}
+              </div>
+            </div>
+
+            <div class="setting-block">
+              <div class="setting-label-row">
+                <span class="setting-label">${TEXTS.LABEL_CAMERA_WORK}</span>
+              </div>
+              <div id="modal-camera-mode" class="camera-toggle-grid">
+                <button type="button" class="preset-pill" data-camera="dynamic">${TEXTS.CAMERA_DYNAMIC_ON}</button>
+                <button type="button" class="preset-pill" data-camera="fixed">${TEXTS.CAMERA_DYNAMIC_OFF}</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card-actions">
+            <button type="button" id="btn-modal-restart" class="btn-primary">${TEXTS.BTN_APPLY_AND_RESTART}</button>
+            <button type="button" id="btn-modal-close" class="btn-secondary">${TEXTS.BTN_CLOSE}</button>
+          </div>
         </div>
       </div>
     `;
@@ -551,6 +678,8 @@ export class UIController {
     this.hudGoalCountEl = this.root.querySelector('#hud-goal-count')!;
     this.hudMetaEl = this.root.querySelector('#hud-meta-pill')!;
     this.btnSoundEl = this.root.querySelector('#btn-sound-toggle')!;
+    this.flashTelopTextEl = this.root.querySelector('#flash-telop-text')!;
+    this.cutInLanePillEl = this.root.querySelector('#cutin-lane-pill')!;
 
     this.btnClearRouteReadyEl = this.root.querySelector('#btn-clear-route-ready')!;
     this.btnClearRoutePausedEl = this.root.querySelector('#btn-clear-route-paused')!;
@@ -621,6 +750,17 @@ export class UIController {
     this.root.querySelector('#btn-start-game')!.addEventListener('click', () => {
       blurActive();
       this.actions.onStart();
+    });
+
+    // Cut-in decision buttons
+    this.root.querySelector('#btn-cutin-shoot')!.addEventListener('click', () => {
+      blurActive();
+      this.actions.onCutInShoot();
+    });
+
+    this.root.querySelector('#btn-cutin-wait')!.addEventListener('click', () => {
+      blurActive();
+      this.actions.onCutInWait();
     });
 
     // Ready, Paused, & Play actions

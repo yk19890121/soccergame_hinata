@@ -8,6 +8,7 @@ export type GamePhase =
   | 'READY'
   | 'PLAYING'
   | 'PAUSED'
+  | 'SHOOT_CUTIN'
   | 'SHOT_IN_FLIGHT'
   | 'ROUND_RESULT'
   | 'FINAL_RESULT';

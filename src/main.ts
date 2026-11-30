@@ -23,6 +23,8 @@ async function bootstrap(): Promise<void> {
     onKickoff: () => engine.kickoff(),
     onPause: () => engine.pauseForRedraw(),
     onResume: () => engine.resumeFromPause(),
+    onCutInShoot: () => engine.confirmCutInShoot(),
+    onCutInWait: () => engine.cancelCutInToPause(),
     onClearRoute: () => engine.clearDrawnRoute(),
     onShoot: () => engine.triggerManualShoot(),
     onNextRound: () => engine.nextRoundOrFinish(),

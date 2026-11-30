@@ -46,6 +46,12 @@ interface GoalkeeperEntity {
   targetX: number;
 }
 
+export interface FlashTelopEvent {
+  id: number;
+  text: string;
+  tone: 'kickoff' | 'shoot';
+}
+
 export interface EngineSnapshot {
   phase: GamePhase;
   roundIndex: number;
@@ -55,6 +61,8 @@ export interface EngineSnapshot {
   settings: GameSettings;
   hasRoute: boolean;
   isTouchLayout: boolean;
+  cutInLaneBlocked: boolean;
+  flashTelop: FlashTelopEvent | null;
 }
 
 export interface EngineListeners {
@@ -65,7 +73,7 @@ export interface EngineListeners {
  * Core 3D Soccer Dribble Challenge Engine.
  * Orchestrates Three.js rendering, fixed-step physics, defender chase AI,
  * goalkeeper tracking/diving, swept shot collisions, mouse route-following,
- * and 10-round challenge progression.
+ * pre-shot cut-in decision, and 10-round challenge progression.
  */
 export class GameEngine {
   private readonly container: HTMLElement;
@@ -105,8 +113,13 @@ export class GameEngine {
   private ballPostHit = false;
   private shotFlightTimer = 0;
 
-  // Active mouse/touch route
+  // Active mouse/touch route & pending pre-shot cut-in state
   private activeRoute: DribbleRoute | null = null;
+  private pendingShotTarget: Vec2 | null = null;
+  private cutInLaneBlocked = false;
+  private cutInGuardTimer = 0;
+  private flashTelopSeq = 0;
+  private flashTelop: FlashTelopEvent | null = null;
 
   // Session & Phase State
   private settings: GameSettings = { ...DEFAULT_SETTINGS };
@@ -213,7 +226,9 @@ export class GameEngine {
         },
         onShootPressed: () => {
           if (this.phase === 'PLAYING') {
-            this.fireManualShot();
+            this.requestManualShootCutIn();
+          } else if (this.phase === 'SHOOT_CUTIN' && this.cutInGuardTimer <= 0) {
+            this.confirmCutInShoot();
           }
         },
         onPrimaryActionPressed: () => {
@@ -221,12 +236,18 @@ export class GameEngine {
             this.kickoff();
           } else if (this.phase === 'PAUSED') {
             this.resumeFromPause();
+          } else if (this.phase === 'SHOOT_CUTIN' && this.cutInGuardTimer <= 0) {
+            this.confirmCutInShoot();
           } else if (this.phase === 'ROUND_RESULT' && this.roundResultGuardTimer <= 0) {
             this.nextRoundOrFinish();
           }
         },
         onTogglePause: () => {
-          this.togglePause();
+          if (this.phase === 'SHOOT_CUTIN' && this.cutInGuardTimer <= 0) {
+            this.cancelCutInToPause();
+          } else {
+            this.togglePause();
+          }
         },
         onUserInteraction: () => {
           this.sound.unlock();
@@ -288,6 +309,8 @@ export class GameEngine {
     this.roundIndex = 0;
     this.records = [];
     this.lastOutcome = null;
+    this.pendingShotTarget = null;
+    this.flashTelop = null;
     this.phase = 'READY';
     this.activeRoute = null;
     this.input.clearMovementState();
@@ -299,6 +322,8 @@ export class GameEngine {
     this.sound.playClick();
     this.phase = 'TITLE';
     this.activeRoute = null;
+    this.pendingShotTarget = null;
+    this.flashTelop = null;
     this.input.clearMovementState();
     this.resetRoundEntities(0);
     this.emitState();
@@ -309,6 +334,7 @@ export class GameEngine {
     this.sound.unlock();
     this.sound.playWhistle();
     this.phase = 'PLAYING';
+    this.triggerFlashTelop(TEXTS.FLASH_KICKOFF, 'kickoff');
     this.emitState();
   }
 
@@ -318,22 +344,7 @@ export class GameEngine {
    */
   public pauseForRedraw(): void {
     if (this.phase !== 'PLAYING') return;
-    this.sound.unlock();
-    this.sound.playClick();
-    this.phase = 'PAUSED';
-    this.input.clearMovementState();
-    // Clear the previous route so drawing/clicking immediately starts fresh from current position
-    this.activeRoute = null;
-    this.refreshRouteVisual();
-    this.routeVisualizer.setManualAim(false, { x: 0, z: 0 }, 0, -1, false);
-
-    // Freeze actors cleanly in alert idle pose
-    this.playerActor.setAnimState('idle', 0);
-    for (const d of this.defenders) {
-      d.actor.setAnimState('idle', 0);
-    }
-    this.goalkeeper.actor.setAnimState('idle', 0);
-    this.emitState();
+    this.enterPausedRedrawState();
   }
 
   public resumeFromPause(): void {
@@ -352,6 +363,27 @@ export class GameEngine {
     }
   }
 
+  /** Called when the user selects "シュートを うつ！" on the cut-in overlay. */
+  public confirmCutInShoot(): void {
+    if (this.phase !== 'SHOOT_CUTIN' || !this.pendingShotTarget) return;
+    this.sound.unlock();
+    const target = this.pendingShotTarget;
+    this.pendingShotTarget = null;
+    this.triggerFlashTelop(TEXTS.FLASH_SHOOT, 'shoot');
+    this.fireShotToward(target.x, target.z);
+  }
+
+  /**
+   * Called when the user selects "まだ うたない" on the cut-in overlay.
+   * Behaves identically to pressing Stop: freezes in place so a new dribble line
+   * can be drawn from the current position!
+   */
+  public cancelCutInToPause(): void {
+    if (this.phase !== 'SHOOT_CUTIN') return;
+    this.pendingShotTarget = null;
+    this.enterPausedRedrawState();
+  }
+
   public clearDrawnRoute(): void {
     if (!this.activeRoute) return;
     this.sound.playClick();
@@ -363,8 +395,35 @@ export class GameEngine {
   public triggerManualShoot(): void {
     if (this.phase === 'PLAYING') {
       this.sound.unlock();
-      this.fireManualShot();
+      this.requestManualShootCutIn();
     }
+  }
+
+  private enterPausedRedrawState(): void {
+    this.sound.unlock();
+    this.sound.playClick();
+    this.phase = 'PAUSED';
+    this.input.clearMovementState();
+    // Clear the previous route so drawing/clicking immediately starts fresh from current position
+    this.activeRoute = null;
+    this.refreshRouteVisual();
+    this.routeVisualizer.setManualAim(false, { x: 0, z: 0 }, 0, -1, false);
+
+    // Freeze actors cleanly in alert idle pose
+    this.playerActor.setAnimState('idle', 0);
+    for (const d of this.defenders) {
+      d.actor.setAnimState('idle', 0);
+    }
+    this.goalkeeper.actor.setAnimState('idle', 0);
+    this.emitState();
+  }
+
+  private triggerFlashTelop(text: string, tone: 'kickoff' | 'shoot'): void {
+    this.flashTelop = {
+      id: ++this.flashTelopSeq,
+      text,
+      tone,
+    };
   }
 
   public nextRoundOrFinish(): void {
@@ -537,6 +596,9 @@ export class GameEngine {
     if (this.roundResultGuardTimer > 0) {
       this.roundResultGuardTimer = Math.max(0, this.roundResultGuardTimer - dt);
     }
+    if (this.cutInGuardTimer > 0) {
+      this.cutInGuardTimer = Math.max(0, this.cutInGuardTimer - dt);
+    }
 
     // Fixed physics substeps for rock-solid collision detection even at high ball speed
     const subSteps = 3;
@@ -561,6 +623,7 @@ export class GameEngine {
       this.settings.cameraDynamicZoom &&
       (this.phase === 'PLAYING' ||
         this.phase === 'PAUSED' ||
+        this.phase === 'SHOOT_CUTIN' ||
         this.phase === 'SHOT_IN_FLIGHT' ||
         this.phase === 'ROUND_RESULT');
 
@@ -666,9 +729,9 @@ export class GameEngine {
       );
     }
 
-    // 5. Check if player reached the mouse-placed Shoot Point -> auto-shoot!
+    // 5. Check if player reached the mouse-placed Shoot Point -> open shoot cut-in decision!
     if (reachedShootPoint && this.activeRoute && this.activeRoute.shootPoint) {
-      this.fireShotToward(this.activeRoute.goalTargetX, PITCH.GOAL_LINE_Z);
+      this.openShootCutIn(this.activeRoute.goalTargetX, PITCH.GOAL_LINE_Z);
       return;
     }
 
@@ -834,10 +897,50 @@ export class GameEngine {
     return { x: dx / len, z: dz / len };
   }
 
-  private fireManualShot(): void {
+  private requestManualShootCutIn(): void {
     const dir = this.computeManualShotDirection();
-    const targetX = this.ballX + dir.x * Math.max(4, (this.ballZ - PITCH.GOAL_LINE_Z) / Math.max(0.2, -dir.z));
-    this.fireShotToward(targetX, PITCH.GOAL_LINE_Z);
+    const targetX =
+      this.ballX + dir.x * Math.max(4, (this.ballZ - PITCH.GOAL_LINE_Z) / Math.max(0.2, -dir.z));
+    this.openShootCutIn(targetX, PITCH.GOAL_LINE_Z);
+  }
+
+  private openShootCutIn(targetX: number, targetZ: number): void {
+    this.pendingShotTarget = { x: targetX, z: targetZ };
+    this.cutInLaneBlocked = this.isShotLaneBlocked(
+      { x: this.ballX, z: this.ballZ },
+      { x: targetX, z: targetZ }
+    );
+    this.cutInGuardTimer = 0.25;
+    this.phase = 'SHOOT_CUTIN';
+    this.input.clearMovementState();
+
+    // Face the shot target & freeze everyone cleanly so player can judge the shot lane
+    const dx = targetX - this.ballX;
+    const dz = targetZ - this.ballZ;
+    if (Math.hypot(dx, dz) > 0.001) {
+      this.playerFacing = Math.atan2(dx, dz);
+      this.playerActor.setFacingAngle(this.playerFacing);
+    }
+    this.playerActor.setAnimState('idle', 0);
+    for (const d of this.defenders) {
+      d.actor.setAnimState('idle', 0);
+    }
+    this.goalkeeper.actor.setAnimState('idle', 0);
+
+    // Show crisp dashed shot preview ribbon on the grass during the cut-in!
+    this.routeVisualizer.setManualAim(false, { x: 0, z: 0 }, 0, -1, false);
+    this.routeVisualizer.setRoute(
+      {
+        points: [{ x: this.ballX, z: this.ballZ }],
+        shootPoint: { x: this.ballX, z: this.ballZ },
+        goalTargetX: Math.max(-PITCH.GOAL_HALF_WIDTH, Math.min(PITCH.GOAL_HALF_WIDTH, targetX)),
+      },
+      { x: this.playerX, z: this.playerZ },
+      this.cutInLaneBlocked
+    );
+
+    this.sound.playCutIn();
+    this.emitState();
   }
 
   private fireShotToward(targetX: number, targetZ: number): void {
@@ -1130,6 +1233,8 @@ export class GameEngine {
       settings: { ...this.settings },
       hasRoute: this.activeRoute !== null && this.activeRoute.points.length > 0,
       isTouchLayout: this.isTouchLayout,
+      cutInLaneBlocked: this.cutInLaneBlocked,
+      flashTelop: this.flashTelop,
     });
   }
 }

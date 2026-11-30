@@ -543,31 +543,93 @@ function createEnemyDangerRing(): THREE.Mesh {
 
 function createFloatingTag(text: string, role: CharacterRole): THREE.Sprite {
   const canvas = document.createElement('canvas');
-  canvas.width = 320;
-  canvas.height = 96;
+  canvas.width = 340;
+  canvas.height = 104;
   const ctx = canvas.getContext('2d')!;
 
   ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-  const fontSize = role === 'player' ? 62 : 52;
+  // PawaSaka-style glossy rounded badge pill
+  const padX = 24;
+  const padY = 14;
+  const w = canvas.width - padX * 2;
+  const h = canvas.height - padY * 2;
+  const radius = h / 2;
+
+  const drawPillPath = (x: number, y: number, pw: number, ph: number, r: number) => {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + pw - r, y);
+    ctx.quadraticCurveTo(x + pw, y, x + pw, y + r);
+    ctx.lineTo(x + pw, y + ph - r);
+    ctx.quadraticCurveTo(x + pw, y + ph, x + pw - r, y + ph);
+    ctx.lineTo(x + r, y + ph);
+    ctx.quadraticCurveTo(x, y + ph, x, y + ph - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+  };
+
+  // Drop shadow behind pill
+  ctx.save();
+  drawPillPath(padX, padY + 5, w, h, radius);
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.45)';
+  ctx.fill();
+  ctx.restore();
+
+  // Gradient pill fill by role (blue for player, warm yellow/cream for enemies, rich orange-gold for GK)
+  const grad = ctx.createLinearGradient(0, padY, 0, padY + h);
+  if (role === 'player') {
+    grad.addColorStop(0, '#38bdf8');
+    grad.addColorStop(1, '#0284c7');
+  } else if (role === 'goalkeeper') {
+    grad.addColorStop(0, '#fb923c');
+    grad.addColorStop(1, '#c2410c');
+  } else {
+    grad.addColorStop(0, '#fff7d6');
+    grad.addColorStop(1, '#fde047');
+  }
+
+  drawPillPath(padX, padY, w, h, radius);
+  ctx.fillStyle = grad;
+  ctx.fill();
+
+  // Crisp glossy top highlight bar
+  ctx.save();
+  drawPillPath(padX + 8, padY + 4, w - 16, h * 0.42, (h * 0.42) / 2);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.38)';
+  ctx.fill();
+  ctx.restore();
+
+  // Bold outline around pill
+  drawPillPath(padX, padY, w, h, radius);
+  ctx.lineWidth = 7;
+  ctx.strokeStyle = role === 'enemy' ? '#b91c1c' : '#ffffff';
+  ctx.stroke();
+
+  // Bold Hiragana/Katakana label
+  const fontSize = role === 'player' ? 48 : 42;
   ctx.font = `900 ${fontSize}px "M PLUS Rounded 1c", "Hiragino Maru Gothic ProN", sans-serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-
-  // Bold dark comic outline matching reference screenshot tags
   ctx.lineJoin = 'round';
-  ctx.lineWidth = role === 'player' ? 16 : 13;
-  ctx.strokeStyle = '#0f172a';
-  ctx.strokeText(text, canvas.width / 2, canvas.height / 2);
 
   if (role === 'player') {
+    ctx.lineWidth = 8;
+    ctx.strokeStyle = '#0c4a6e';
+    ctx.strokeText(text, canvas.width / 2, canvas.height / 2 + 1);
     ctx.fillStyle = '#ffffff';
+    ctx.fillText(text, canvas.width / 2, canvas.height / 2 + 1);
   } else if (role === 'goalkeeper') {
-    ctx.fillStyle = '#fde047';
+    ctx.lineWidth = 7;
+    ctx.strokeStyle = '#78350f';
+    ctx.strokeText(text, canvas.width / 2, canvas.height / 2 + 1);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(text, canvas.width / 2, canvas.height / 2 + 1);
   } else {
-    ctx.fillStyle = '#ff6b6b';
+    ctx.fillStyle = '#7f1d1d';
+    ctx.fillText(text, canvas.width / 2, canvas.height / 2 + 2);
   }
-  ctx.fillText(text, canvas.width / 2, canvas.height / 2);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -577,7 +639,7 @@ function createFloatingTag(text: string, role: CharacterRole): THREE.Sprite {
     depthTest: false,
   });
   const sprite = new THREE.Sprite(mat);
-  const scale = role === 'player' ? 5.1 : 4.35;
+  const scale = role === 'player' ? 4.8 : 4.2;
   sprite.scale.set(scale, scale * (canvas.height / canvas.width), 1);
   sprite.renderOrder = 20;
   return sprite;

@@ -73,3 +73,13 @@ export const ASSET_MANIFEST: Record<AssetKey, ExternalAssetSpec> = {
     rotationY: 0,
   },
 };
+
+/**
+ * Swappable 2D/rendered character close-up portrait shown inside the shoot cut-in strip.
+ * Place the custom portrait at public/images/cutin_player.png and flip enabled: true
+ * once the character reference artwork is finalized.
+ */
+export const CUTIN_PORTRAIT_ASSET = {
+  url: '/images/cutin_player.png',
+  enabled: false,
+} as const;
