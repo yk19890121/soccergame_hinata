@@ -101,6 +101,8 @@ export class UIController {
   private finalCharRightEl!: HTMLImageElement;
   private lastPhase: GamePhase | null = null;
   private pausedBadgeWrapEl!: HTMLElement;
+  private pausedBadgeTextEl!: HTMLElement;
+  private btnResumeEl!: HTMLButtonElement;
 
   private flashTelopWrapEl!: HTMLElement;
   private flashTelopContentEl!: HTMLElement;
@@ -209,6 +211,7 @@ export class UIController {
       flashTelop,
       ballMode,
       passLaneOpen,
+      passPending,
     } = snapshot;
 
     // 1. Top Compact HUD (de-prioritizes history pips & enemy details on small phones)
@@ -312,10 +315,10 @@ export class UIController {
       }
     } else if (phase === 'PAUSED') {
       if (hasRoute) {
-        this.hintStripEl.textContent = TEXTS.PAUSED_HINT_ROUTE_SET;
+        this.hintStripEl.textContent = passPending ? TEXTS.PAUSED_HINT_PASS_SET : TEXTS.PAUSED_HINT_ROUTE_SET;
         this.hintStripEl.classList.add('route-ready');
       } else {
-        this.hintStripEl.textContent = TEXTS.PAUSED_HINT_EMPTY;
+        this.hintStripEl.textContent = passPending ? TEXTS.PAUSED_HINT_PASS_EMPTY : TEXTS.PAUSED_HINT_EMPTY;
         this.hintStripEl.classList.remove('route-ready');
       }
     } else if (phase === 'PLAYING' && ballMode === 'ALLY') {
@@ -337,7 +340,11 @@ export class UIController {
     this.readyBarEl.classList.toggle('hidden', phase !== 'READY');
     this.btnClearRouteReadyEl.classList.toggle('hidden', !hasRoute);
 
-    // 5. Paused action bar (Clear Line + Resume from current spot)
+    // 5. Paused action bar (Clear Line + Resume from current spot). After choosing "パスを だす" the
+    //    resume button becomes "パスを だして つづける" (pass and run along the drawn line together).
+    this.btnResumeEl.textContent = passPending ? `➜ ${TEXTS.BTN_PASS_AND_GO}` : `▶ ${TEXTS.BTN_RESUME}`;
+    this.btnResumeEl.classList.toggle('is-pass', passPending);
+    this.pausedBadgeTextEl.textContent = passPending ? TEXTS.PAUSED_BADGE_PASS : TEXTS.PAUSED_BADGE;
     this.pausedBarEl.classList.toggle('hidden', phase !== 'PAUSED');
     this.btnClearRoutePausedEl.classList.toggle('hidden', !hasRoute);
 
@@ -847,6 +854,8 @@ export class UIController {
     this.btnPassCompactEl = this.root.querySelector('#btn-pass-compact')!;
     this.btnPassCircleEl = this.root.querySelector('#btn-pass-circle')!;
     this.btnPassCenterEl = this.root.querySelector('#btn-pass-center')!;
+    this.pausedBadgeTextEl = this.root.querySelector('.stop-telop-text')!;
+    this.btnResumeEl = this.root.querySelector('#btn-resume-play')!;
     this.keepTimerEl = this.root.querySelector('#keep-timer')!;
     this.keepTimerSecEl = this.root.querySelector('#kt-sec')!;
     this.keepTimerFillEl = this.root.querySelector('#kt-fill')!;

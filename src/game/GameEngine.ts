@@ -71,6 +71,8 @@ export interface EngineSnapshot {
   ballMode: BallMode;
   /** True while a pass between the player and the teammate would get through right now. */
   passLaneOpen: boolean;
+  /** Paused after choosing "パスを だす": the player may draw a run line, then pass + run together. */
+  passPending: boolean;
 }
 
 interface AllyEntity {
@@ -127,6 +129,8 @@ export class GameEngine {
   private passCanBeCut = false;
   /** Seconds the teammate has been holding the ball (defenders take it after ALLY_KEEP_SECONDS). */
   private allyKeepTimer = 0;
+  /** Chose "パスを だす" on the cut-in: the game is paused so the player can draw his next run first. */
+  private passPending = false;
   /** Defenders sent to watch the teammate while he holds the ball, with their slot angle around him. */
   private allyWatchers = new Map<DefenderEntity, number>();
   private carrierVx = 0;
@@ -409,6 +413,16 @@ export class GameEngine {
   public resumeFromPause(): void {
     if (this.phase !== 'PAUSED') return;
     this.sound.unlock();
+    if (this.passPending) {
+      // "パスを だして つづける": the pass leaves now and the player starts along the line he drew
+      this.passPending = false;
+      this.phase = 'PLAYING';
+      if (!this.beginPass(true)) {
+        this.sound.playWhistle();
+        this.emitState();
+      }
+      return;
+    }
     this.sound.playWhistle();
     this.phase = 'PLAYING';
     this.emitState();
@@ -462,6 +476,7 @@ export class GameEngine {
   }
 
   private enterPausedRedrawState(): void {
+    this.passPending = false;
     this.sound.unlock();
     this.sound.playClick();
     this.phase = 'PAUSED';
@@ -636,6 +651,7 @@ export class GameEngine {
     this.ballMode = 'PLAYER';
     this.passCanBeCut = false;
     this.allyKeepTimer = 0;
+    this.passPending = false;
     this.allyWatchers.clear();
     this.carrierVx = 0;
     this.carrierVz = 0;
@@ -709,7 +725,7 @@ export class GameEngine {
     const ends = this.passEndpoints();
     // The arrow is only shown while the player is choosing between shoot / pass (so it never feels like
     // the player *has* to pass).
-    if (ends && passPossible && this.phase === 'SHOOT_CUTIN') {
+    if (ends && passPossible && (this.phase === 'SHOOT_CUTIN' || (this.phase === 'PAUSED' && this.passPending))) {
       this.passLine.update(ends.from, ends.to, true, this.passLaneOpen, this.elapsed);
     } else {
       this.passLine.update({ x: 0, z: 0 }, { x: 0, z: 0 }, false, false, this.elapsed);
@@ -1090,7 +1106,7 @@ export class GameEngine {
   }
 
   /** Starts a pass from whoever has the ball (needs an open lane). Returns true when the ball left. */
-  private beginPass(): boolean {
+  private beginPass(keepRoute = false): boolean {
     const ends = this.passEndpoints();
     if (!ends) return false;
     // A blocked lane is allowed, but it is a mistake: the pass will be cut (see updateBall)
@@ -1103,7 +1119,9 @@ export class GameEngine {
       this.playerFacing = facing;
       this.playerActor.setFacingAngle(facing);
       this.playerActor.setAnimState('kick', 1);
-      this.activeRoute = null;
+      if (!keepRoute) {
+        this.activeRoute = null;
+      }
       this.refreshRouteVisual();
       this.routeVisualizer.setManualAim(false, { x: 0, z: 0 }, 0, -1, false);
     } else {
@@ -1141,10 +1159,12 @@ export class GameEngine {
   public confirmCutInPass(): void {
     if (this.phase !== 'SHOOT_CUTIN' || !this.isCutInInputReady()) return;
     this.sound.unlock();
-    if (!this.beginPass()) return;
+    if (!this.passEndpoints()) return; // no teammate in this game
+    // Like "まだ うたない": freeze so the player can draw where to run next. The pass itself is thrown
+    // together with the start of that run (see resumeFromPause).
     this.pendingShotTarget = null;
-    this.routeVisualizer.setRoute(null, { x: this.playerX, z: this.playerZ }, false);
-    this.phase = 'PLAYING';
+    this.enterPausedRedrawState();
+    this.passPending = true;
     this.emitState();
   }
 
@@ -1703,6 +1723,7 @@ export class GameEngine {
       flashTelop: this.flashTelop,
       ballMode: this.ballMode,
       passLaneOpen: this.passLaneOpen,
+      passPending: this.passPending,
     });
   }
 }
