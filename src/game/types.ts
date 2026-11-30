@@ -17,6 +17,7 @@ export type RoundOutcome =
   | 'GOAL'
   | 'STOLEN'
   | 'STOLEN_GK'
+  | 'PASS_CUT'
   | 'BLOCKED'
   | 'SAVED'
   | 'POST_MISS'
@@ -33,6 +34,9 @@ export interface GameSettings {
   /** Whether synthesized Web Audio sound effects are enabled. */
   soundEnabled: boolean;
 }
+
+/** Who currently has the ball. Passes are in flight between PLAYER and ALLY. */
+export type BallMode = 'PLAYER' | 'ALLY' | 'PASS_TO_ALLY' | 'PASS_TO_PLAYER';
 
 export interface RoundRecord {
   roundIndex: number;
@@ -98,6 +102,16 @@ export const GAME_CONSTANTS = {
   ROUTE_WAYPOINT_SPACING: 0.75,
   ROUTE_REACH_THRESHOLD: 0.72,
   SHOOT_POINT_REACH_THRESHOLD: 0.82,
+  /** Teammate ("みかた") and pass tuning */
+  ALLY_RADIUS: 0.72,
+  PASS_SPEED: 30,
+  PASS_BLOCK_RADIUS: 1.0,
+  PASS_RECEIVE_DISTANCE: 0.9,
+  ALLY_MIN_Z: -12.5,
+  ALLY_MAX_Z: 21.0,
+  ALLY_MAX_X: 19.5,
+  /** Enemy velocity follows its desired velocity at this rate (1/s): small inertia so cut-backs work. */
+  ENEMY_INERTIA_RATE: 5.0,
 } as const;
 
 export const DEFAULT_SETTINGS: GameSettings = {

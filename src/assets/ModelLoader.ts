@@ -4,6 +4,7 @@ import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { ASSET_MANIFEST } from './AssetManifest';
 import type { AssetKey } from './AssetManifest';
+import { applyCharacterLook } from './characterLook';
 
 export interface LoadedModelInstance {
   scene: THREE.Object3D;
@@ -44,6 +45,9 @@ export class ModelLoader {
         obj.receiveShadow = true;
       }
     });
+    if (key === 'player' || key === 'enemy' || key === 'goalkeeper' || key === 'ally') {
+      applyCharacterLook(cloned);
+    }
 
     return {
       scene: cloned,
