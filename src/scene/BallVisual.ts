@@ -101,6 +101,12 @@ export class BallVisual {
     this.clearTrail();
   }
 
+  /** Current ball position and whether the speed trail is on (for the replay recorder). */
+  public getReplayState(): { x: number; y: number; z: number; trail: boolean } {
+    const p = this.ballMesh.position;
+    return { x: p.x, y: p.y, z: p.z, trail: this.trailActive };
+  }
+
   public setTrailActive(active: boolean): void {
     this.trailActive = active;
     if (!active) {

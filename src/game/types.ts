@@ -11,6 +11,7 @@ export type GamePhase =
   | 'SHOOT_CUTIN'
   | 'SHOT_IN_FLIGHT'
   | 'ROUND_RESULT'
+  | 'REPLAY'
   | 'FINAL_RESULT';
 
 export type RoundOutcome =

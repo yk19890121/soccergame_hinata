@@ -15,6 +15,8 @@ import { getFormationPositions } from './formations';
 import { SoundManager } from './SoundManager';
 import { InputController } from './InputController';
 import { TEXTS } from './texts';
+import { REPLAY_TAIL_SEC, ReplayRecorder, cloneRoute } from './Replay';
+import type { ActorFrame, AimVisState, PassVisState, ReplayEvent, ReplayEventKind, ReplayFrame, RouteVisState } from './Replay';
 import {
   DEFAULT_SETTINGS,
   GAME_CONSTANTS,
@@ -73,6 +75,12 @@ export interface EngineSnapshot {
   passLaneOpen: boolean;
   /** Paused after choosing "パスを だす": the player may draw a run line, then pass + run together. */
   passPending: boolean;
+  /** The round that just ended can be replayed (result screen / replay screen). */
+  replayAvailable: boolean;
+  /** Replay screen: currently playing (false = stopped). */
+  replayPlaying: boolean;
+  /** Replay screen: reached the end (pressing play starts over). */
+  replayEnded: boolean;
 }
 
 interface AllyEntity {
@@ -90,6 +98,8 @@ export interface EngineListeners {
   onStateChange: (snapshot: EngineSnapshot) => void;
   /** Seconds left before the defenders take the ball from the teammate (null when not applicable). */
   onAllyTimer?: (remainingSec: number | null) => void;
+  /** Replay progress 0..1 while the replay screen is open (null otherwise). */
+  onReplayProgress?: (fraction: number | null) => void;
 }
 
 /**
@@ -106,9 +116,21 @@ export class GameEngine {
   private readonly scene: THREE.Scene;
   private readonly cameraRig: CameraRig;
   private readonly modelLoader = new ModelLoader();
-  private readonly sound = new SoundManager();
+  private readonly recorder = new ReplayRecorder();
+  private readonly sound = this.recordCalls(new SoundManager(), 'sfx', [
+    'playWhistle',
+    'playKick',
+    'playPostClang',
+    'playFail',
+    'playCutIn',
+    'playGoal',
+  ]);
   private readonly routeVisualizer = new RouteVisualizer();
-  private readonly effects = new EffectsManager();
+  private readonly effects = this.recordCalls(new EffectsManager(), 'fx', [
+    'spawnGoalConfetti',
+    'spawnKickBurst',
+    'spawnImpactBurst',
+  ]);
 
   private pitchVisuals!: PitchVisuals;
   private forest!: Forest;
@@ -173,6 +195,24 @@ export class GameEngine {
   private roundResultGuardTimer = 0;
   private isTouchLayout = false;
   private defenderRebuildToken = 0;
+
+  // What the line / arrow helpers are currently showing (recorded into the replay)
+  private routeVisState: RouteVisState = { route: null, playerPos: { x: 0, z: 0 }, blocked: false, hideBeacon: false };
+  private aimVisState: AimVisState = { visible: false, origin: { x: 0, z: 0 }, dirX: 0, dirZ: -1, blocked: false };
+  private passVisState: PassVisState = { from: { x: 0, z: 0 }, to: { x: 0, z: 0 }, visible: false, open: false };
+
+  // Replay playback
+  private replayReady = false;
+  private replayT = 0;
+  private replayIdx = 0;
+  private replayEvIdx = 0;
+  private replayPlaying = false;
+  private replayEnded = false;
+  private replayTrail = false;
+  private replayCelebrate = false;
+  private replaySeqs = new Map<CharacterActor, number>();
+  private replayAppliedRoute: RouteVisState | null = null;
+  private replayAppliedAim: AimVisState | null = null;
 
   // Animation loop state
   private lastFrameTime = 0;
@@ -282,14 +322,18 @@ export class GameEngine {
           this.requestPass();
         },
         onShootPressed: () => {
-          if (this.phase === 'PLAYING') {
+          if (this.phase === 'REPLAY') {
+            this.toggleReplay();
+          } else if (this.phase === 'PLAYING') {
             this.requestManualShootCutIn();
           } else if (this.phase === 'SHOOT_CUTIN' && this.isCutInInputReady()) {
             this.confirmCutInShoot();
           }
         },
         onPrimaryActionPressed: () => {
-          if (this.phase === 'READY') {
+          if (this.phase === 'REPLAY') {
+            this.nextFromReplay();
+          } else if (this.phase === 'READY') {
             this.kickoff();
           } else if (this.phase === 'PAUSED') {
             this.resumeFromPause();
@@ -300,7 +344,9 @@ export class GameEngine {
           }
         },
         onTogglePause: () => {
-          if (this.phase === 'SHOOT_CUTIN' && this.isCutInInputReady()) {
+          if (this.phase === 'REPLAY') {
+            this.toggleReplay();
+          } else if (this.phase === 'SHOOT_CUTIN' && this.isCutInInputReady()) {
             this.cancelCutInToPause();
           } else {
             this.togglePause();
@@ -352,6 +398,7 @@ export class GameEngine {
 
     if (countChanged) {
       void this.rebuildDefenders(this.settings.enemyCount).then(() => {
+        this.invalidateReplay();
         if (this.phase === 'TITLE' || this.phase === 'READY') {
           this.resetRoundEntities(this.roundIndex);
         }
@@ -367,6 +414,7 @@ export class GameEngine {
   }
 
   public startSession(): void {
+    this.invalidateReplay();
     this.sound.unlock();
     this.sound.playClick();
     this.roundIndex = 0;
@@ -382,6 +430,7 @@ export class GameEngine {
   }
 
   public openTitle(): void {
+    this.invalidateReplay();
     this.sound.playClick();
     this.phase = 'TITLE';
     this.activeRoute = null;
@@ -394,6 +443,9 @@ export class GameEngine {
 
   public kickoff(): void {
     if (this.phase !== 'READY') return;
+    // A new play overwrites the previous replay
+    this.recorder.start();
+    this.replayReady = false;
     this.sound.unlock();
     this.sound.playWhistle();
     this.phase = 'PLAYING';
@@ -485,7 +537,7 @@ export class GameEngine {
     // and never immediately re-triggers the previous shoot point upon resuming!
     this.activeRoute = null;
     this.refreshRouteVisual();
-    this.routeVisualizer.setManualAim(false, { x: 0, z: 0 }, 0, -1, false);
+    this.setAimVisual(false, { x: 0, z: 0 }, 0, -1, false);
 
     // Freeze actors cleanly in alert idle pose
     this.playerActor.setAnimState('idle', 0);
@@ -498,6 +550,7 @@ export class GameEngine {
   }
 
   private triggerFlashTelop(text: string, tone: 'kickoff' | 'shoot' | 'goal'): void {
+    this.recorder.addEvent('telop', tone, [text]);
     this.flashTelop = {
       id: ++this.flashTelopSeq,
       text,
@@ -507,11 +560,13 @@ export class GameEngine {
 
   public nextRoundOrFinish(): void {
     if (this.phase !== 'ROUND_RESULT') return;
+    this.recorder.stop();
+    this.replayReady = false;
     this.sound.playClick();
     if (this.roundIndex + 1 >= GAME_CONSTANTS.TOTAL_ROUNDS) {
       this.phase = 'FINAL_RESULT';
-      this.routeVisualizer.setRoute(null, { x: this.playerX, z: this.playerZ }, false);
-      this.routeVisualizer.setManualAim(false, { x: 0, z: 0 }, 0, -1, false);
+      this.setRouteVisual(null, { x: this.playerX, z: this.playerZ }, false);
+      this.setAimVisual(false, { x: 0, z: 0 }, 0, -1, false);
       this.sound.playFinalFanfare();
       this.emitState();
       return;
@@ -658,7 +713,7 @@ export class GameEngine {
     this.spawnAlly();
 
     this.refreshRouteVisual();
-    this.routeVisualizer.setManualAim(false, { x: 0, z: 0 }, 0, -1, false);
+    this.setAimVisual(false, { x: 0, z: 0 }, 0, -1, false);
     this.cameraRig.snapToWide();
   }
 
@@ -683,28 +738,37 @@ export class GameEngine {
     this.lastFrameTime = now;
     const dt = Math.min(0.1, Math.max(0.001, rawDt));
     this.elapsed += dt;
+    const replaying = this.phase === 'REPLAY';
 
     if (this.roundResultGuardTimer > 0) {
       this.roundResultGuardTimer = Math.max(0, this.roundResultGuardTimer - dt);
     }
 
     // Fixed physics substeps for rock-solid collision detection even at high ball speed
-    const subSteps = 4;
-    const subDt = dt / subSteps;
-    for (let s = 0; s < subSteps; s++) {
-      this.stepSimulation(subDt);
+    if (replaying) {
+      this.stepReplay(dt);
+    } else {
+      const subSteps = 4;
+      const subDt = dt / subSteps;
+      for (let s = 0; s < subSteps; s++) {
+        this.stepSimulation(subDt);
+      }
     }
+    // A stopped replay freezes every animation on the spot
+    const animDt = replaying && !this.replayPlaying ? 0 : dt;
 
     // Visual & animation updates
-    const celebrating = this.phase === 'ROUND_RESULT' && this.lastOutcome === 'GOAL';
-    this.pitchVisuals.update(dt, this.elapsed, celebrating);
+    const celebrating = replaying
+      ? this.replayCelebrate
+      : this.phase === 'ROUND_RESULT' && this.lastOutcome === 'GOAL';
+    this.pitchVisuals.update(animDt, this.elapsed, celebrating);
     this.forest.update(this.elapsed);
-    this.playerActor.update(dt, this.elapsed);
+    this.playerActor.update(animDt, this.elapsed);
     for (const d of this.defenders) {
-      d.actor.update(dt, this.elapsed);
+      d.actor.update(animDt, this.elapsed);
     }
-    this.goalkeeper.actor.update(dt, this.elapsed);
-    this.ally.actor.update(dt, this.elapsed);
+    this.goalkeeper.actor.update(animDt, this.elapsed);
+    this.ally.actor.update(animDt, this.elapsed);
     this.listeners.onAllyTimer?.(
       this.phase === 'PLAYING' && this.ballMode === 'ALLY'
         ? Math.max(0, GAME_CONSTANTS.ALLY_KEEP_SECONDS - this.allyKeepTimer)
@@ -712,46 +776,337 @@ export class GameEngine {
     );
     this.routeVisualizer.update(this.elapsed);
 
-    // Pass lane: recomputed every frame while a pass is possible; drawn on the grass
-    const passPhase =
-      this.phase === 'READY' || this.phase === 'PLAYING' || this.phase === 'PAUSED' || this.phase === 'SHOOT_CUTIN';
-    const passPossible = passPhase && (this.ballMode === 'PLAYER' || this.ballMode === 'ALLY');
-    if (passPossible) {
-      this.refreshPassLane();
-    } else if (this.passLaneOpen) {
-      this.passLaneOpen = false;
-      this.emitState();
-    }
-    const ends = this.passEndpoints();
-    // The arrow is only shown while the player is choosing between shoot / pass (so it never feels like
-    // the player *has* to pass).
-    if (ends && passPossible && (this.phase === 'SHOOT_CUTIN' || (this.phase === 'PAUSED' && this.passPending))) {
-      this.passLine.update(ends.from, ends.to, true, this.passLaneOpen, this.elapsed);
+    if (replaying) {
+      const p = this.passVisState;
+      this.passLine.update(p.from, p.to, p.visible, p.open, this.elapsed);
     } else {
-      this.passLine.update({ x: 0, z: 0 }, { x: 0, z: 0 }, false, false, this.elapsed);
+      // Pass lane: recomputed every frame while a pass is possible; drawn on the grass
+      const passPhase =
+        this.phase === 'READY' || this.phase === 'PLAYING' || this.phase === 'PAUSED' || this.phase === 'SHOOT_CUTIN';
+      const passPossible = passPhase && (this.ballMode === 'PLAYER' || this.ballMode === 'ALLY');
+      if (passPossible) {
+        this.refreshPassLane();
+      } else if (this.passLaneOpen) {
+        this.passLaneOpen = false;
+        this.emitState();
+      }
+      const ends = this.passEndpoints();
+      // The arrow is only shown while the player is choosing between shoot / pass (so it never feels like
+      // the player *has* to pass).
+      if (ends && passPossible && (this.phase === 'SHOOT_CUTIN' || (this.phase === 'PAUSED' && this.passPending))) {
+        this.passVisState = { from: ends.from, to: ends.to, visible: true, open: this.passLaneOpen };
+      } else if (this.passVisState.visible) {
+        this.passVisState = { from: { x: 0, z: 0 }, to: { x: 0, z: 0 }, visible: false, open: false };
+      }
+      const p = this.passVisState;
+      this.passLine.update(p.from, p.to, p.visible, p.open, this.elapsed);
     }
-    this.effects.update(dt);
+    this.effects.update(animDt);
 
-    // Dynamic camera work: zooms in smoothly as you approach the goal, pulls back when farther away
-    const dynamicActive =
-      this.settings.cameraDynamicZoom &&
-      (this.phase === 'PLAYING' ||
-        this.phase === 'PAUSED' ||
-        this.phase === 'SHOOT_CUTIN' ||
-        this.phase === 'SHOT_IN_FLIGHT' ||
-        this.phase === 'ROUND_RESULT');
+    if (!replaying) {
+      // Dynamic camera work: zooms in smoothly as you approach the goal, pulls back when farther away
+      const dynamicActive =
+        this.settings.cameraDynamicZoom &&
+        (this.phase === 'PLAYING' ||
+          this.phase === 'PAUSED' ||
+          this.phase === 'SHOOT_CUTIN' ||
+          this.phase === 'SHOT_IN_FLIGHT' ||
+          this.phase === 'ROUND_RESULT');
 
-    const focusPos: Vec2 =
-      this.phase === 'SHOT_IN_FLIGHT' || this.phase === 'ROUND_RESULT'
-        ? { x: this.ballX, z: this.ballZ }
-        : { x: this.playerX, z: this.playerZ };
+      const focusPos: Vec2 =
+        this.phase === 'SHOT_IN_FLIGHT' || this.phase === 'ROUND_RESULT'
+          ? { x: this.ballX, z: this.ballZ }
+          : { x: this.playerX, z: this.playerZ };
 
-    this.cameraRig.setDynamicFocus(focusPos, dynamicActive, this.phase === 'PAUSED');
-    this.cameraRig.update(dt);
+      this.cameraRig.setDynamicFocus(focusPos, dynamicActive, this.phase === 'PAUSED');
+      this.cameraRig.update(dt);
+      this.recordReplayFrame(dt, celebrating);
+    }
 
     this.renderer.render(this.scene, this.cameraRig.camera);
     this.rafId = requestAnimationFrame(this.loop);
   };
+
+  // ------------------------------------------------------------------------------------
+  // Replay (kickoff → goal / ball lost). Only the last round is kept.
+  // ------------------------------------------------------------------------------------
+
+  /** Wraps an object so the listed method calls are also stored as replay events. */
+  private recordCalls<T extends object>(target: T, kind: ReplayEventKind, names: string[]): T {
+    return new Proxy(target, {
+      get: (obj, prop) => {
+        const value = Reflect.get(obj, prop, obj) as unknown;
+        if (typeof value !== 'function') return value;
+        const fn = value as (...args: unknown[]) => unknown;
+        if (typeof prop === 'string' && names.includes(prop)) {
+          return (...args: unknown[]) => {
+            this.recorder.addEvent(kind, prop, args);
+            return fn.apply(obj, args);
+          };
+        }
+        return fn.bind(obj);
+      },
+    });
+  }
+
+  /** Draws the dribble line / shot arrow and remembers it for the replay. */
+  private setRouteVisual(route: DribbleRoute | null, playerPos: Vec2, blocked: boolean, hideBeacon = false): void {
+    this.routeVisState = {
+      route: cloneRoute(route),
+      playerPos: { x: playerPos.x, z: playerPos.z },
+      blocked,
+      hideBeacon,
+    };
+    this.routeVisualizer.setRoute(route, playerPos, blocked, hideBeacon);
+  }
+
+  /** Shows / hides the manual shot-aim arrow and remembers it for the replay. */
+  private setAimVisual(visible: boolean, origin: Vec2, dirX: number, dirZ: number, blocked: boolean): void {
+    const prev = this.aimVisState;
+    if (
+      !visible &&
+      !prev.visible
+    ) {
+      this.routeVisualizer.setManualAim(false, origin, dirX, dirZ, blocked);
+      return;
+    }
+    this.aimVisState = { visible, origin: { x: origin.x, z: origin.z }, dirX, dirZ, blocked };
+    this.routeVisualizer.setManualAim(visible, origin, dirX, dirZ, blocked);
+  }
+
+  private recordReplayFrame(dt: number, celebrating: boolean): void {
+    if (!this.recorder.active) return;
+    const frozenKey =
+      this.phase === 'SHOOT_CUTIN' ? 'cutin' : this.phase === 'PAUSED' ? (this.passPending ? 'pass' : 'pause') : null;
+    this.recorder.addFrame(dt, frozenKey, (t) => this.buildReplayFrame(t, celebrating));
+    if (this.phase === 'ROUND_RESULT' && this.recorder.tailLeft >= 0) {
+      this.recorder.tailLeft -= dt;
+      if (this.recorder.tailLeft <= 0) {
+        this.recorder.stop();
+      }
+    }
+  }
+
+  private buildReplayFrame(t: number, celebrating: boolean): ReplayFrame {
+    const cam = this.cameraRig.camera;
+    return {
+      t,
+      player: this.playerActor.getReplayState(),
+      ally: this.ally.actor.getReplayState(),
+      gk: this.goalkeeper.actor.getReplayState(),
+      defs: this.defenders.map((d) => d.actor.getReplayState()),
+      ball: this.ballVisual.getReplayState(),
+      cam: [
+        cam.position.x,
+        cam.position.y,
+        cam.position.z,
+        cam.quaternion.x,
+        cam.quaternion.y,
+        cam.quaternion.z,
+        cam.quaternion.w,
+      ],
+      route: this.routeVisState,
+      aim: this.aimVisState,
+      pass: this.passVisState,
+      celebrate: celebrating,
+    };
+  }
+
+  /** Opens the replay of the round that just ended (from the result screen) or starts it over. */
+  public startReplay(): void {
+    if ((this.phase !== 'ROUND_RESULT' && this.phase !== 'REPLAY') || !this.replayReady) return;
+    this.recorder.stop(); // pressed before the tail finished: replay what we have
+    const frames = this.recorder.frames;
+    if (frames.length < 2) return;
+    this.sound.unlock();
+    this.phase = 'REPLAY';
+    this.input.clearMovementState();
+    this.replayT = 0;
+    this.replayIdx = 0;
+    this.replayEvIdx = 0;
+    this.replayPlaying = true;
+    this.replayEnded = false;
+    this.replaySeqs.clear();
+    this.replayAppliedRoute = null;
+    this.replayAppliedAim = null;
+    this.effects.clear();
+    this.flashTelop = null;
+    const f0 = frames[0];
+    this.ballVisual.reset(f0.ball.x, f0.ball.y, f0.ball.z);
+    this.ballVisual.setTrailActive(false);
+    this.replayTrail = false;
+    this.applyReplayFrame(f0);
+    this.fireReplayEvents(0);
+    this.listeners.onReplayProgress?.(0);
+    this.emitState();
+  }
+
+  /** "さいせい": resumes a stopped replay, or starts it over once it has ended. */
+  public playReplay(): void {
+    if (this.phase !== 'REPLAY') return;
+    if (this.replayEnded) {
+      this.startReplay();
+      return;
+    }
+    if (!this.replayPlaying) {
+      this.replayPlaying = true;
+      this.emitState();
+    }
+  }
+
+  /** "ストップ": freezes the replay on the current moment. */
+  public stopReplay(): void {
+    if (this.phase !== 'REPLAY' || !this.replayPlaying) return;
+    this.replayPlaying = false;
+    this.emitState();
+  }
+
+  public toggleReplay(): void {
+    if (this.phase !== 'REPLAY') return;
+    if (this.replayPlaying) {
+      this.stopReplay();
+    } else {
+      this.playReplay();
+    }
+  }
+
+  /** "つぎの チャレンジへ" from the replay screen. */
+  public nextFromReplay(): void {
+    if (this.phase !== 'REPLAY') return;
+    this.replayPlaying = false;
+    this.listeners.onReplayProgress?.(null);
+    this.phase = 'ROUND_RESULT';
+    this.roundResultGuardTimer = 0;
+    this.nextRoundOrFinish();
+  }
+
+  /** Drops the stored replay (new session, title screen, defenders rebuilt). */
+  private invalidateReplay(): void {
+    this.recorder.clear();
+    this.replayReady = false;
+    this.replayPlaying = false;
+    this.listeners.onReplayProgress?.(null);
+    if (this.phase === 'REPLAY') {
+      this.phase = 'ROUND_RESULT';
+      this.emitState();
+    }
+  }
+
+  private stepReplay(dt: number): void {
+    const frames = this.recorder.frames;
+    if (frames.length === 0) return;
+    const current = frames[this.replayIdx];
+    // The camera is re-applied every frame so a window resize cannot knock it out of the replay view
+    this.applyReplayCamera(current);
+    if (!this.replayPlaying) return;
+
+    const duration = this.recorder.duration;
+    this.replayT = Math.min(duration, this.replayT + dt);
+    let idx = this.replayIdx;
+    while (idx + 1 < frames.length && frames[idx + 1].t <= this.replayT) {
+      idx++;
+    }
+    if (idx !== this.replayIdx) {
+      this.replayIdx = idx;
+      this.applyReplayFrame(frames[idx]);
+    }
+    this.fireReplayEvents(this.replayT);
+    this.listeners.onReplayProgress?.(duration > 0 ? this.replayT / duration : 1);
+
+    if (this.replayT >= duration) {
+      this.replayPlaying = false;
+      this.replayEnded = true;
+      this.emitState();
+    }
+  }
+
+  private fireReplayEvents(upTo: number): void {
+    const events = this.recorder.events;
+    let telop = false;
+    while (this.replayEvIdx < events.length && events[this.replayEvIdx].t <= upTo) {
+      telop = this.playReplayEvent(events[this.replayEvIdx]) || telop;
+      this.replayEvIdx++;
+    }
+    if (telop) {
+      this.emitState();
+    }
+  }
+
+  /** Re-plays one stored event. Returns true when a telop has to be shown. */
+  private playReplayEvent(ev: ReplayEvent): boolean {
+    switch (ev.kind) {
+      case 'fx': {
+        const fx = this.effects as unknown as Record<string, (...args: unknown[]) => void>;
+        fx[ev.name]?.(...ev.args);
+        return false;
+      }
+      case 'sfx': {
+        const sfx = this.sound as unknown as Record<string, (...args: unknown[]) => void>;
+        sfx[ev.name]?.(...ev.args);
+        return false;
+      }
+      case 'net':
+        this.pitchVisuals.triggerNetRipple(ev.args[0] as number);
+        return false;
+      case 'telop': {
+        // On the result screen "ゴール！" lives inside the result banner; in the replay it flashes like the others
+        const tone = ev.name === 'kickoff' ? 'kickoff' : 'shoot';
+        this.triggerFlashTelop(ev.args[0] as string, tone);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private applyReplayActor(actor: CharacterActor, a: ActorFrame): void {
+    actor.setPosition(a.x, a.z);
+    actor.setFacingAngle(a.f);
+    if (this.replaySeqs.get(actor) !== a.q) {
+      this.replaySeqs.set(actor, a.q);
+      actor.setAnimState(a.s, a.sp);
+    } else {
+      actor.setSpeedRatio(a.sp);
+    }
+    actor.setDangerHighlight(a.d);
+  }
+
+  private applyReplayCamera(f: ReplayFrame): void {
+    const cam = this.cameraRig.camera;
+    const c = f.cam;
+    cam.position.set(c[0], c[1], c[2]);
+    cam.quaternion.set(c[3], c[4], c[5], c[6]);
+    cam.updateMatrixWorld();
+  }
+
+  private applyReplayFrame(f: ReplayFrame): void {
+    this.applyReplayActor(this.playerActor, f.player);
+    this.applyReplayActor(this.ally.actor, f.ally);
+    this.applyReplayActor(this.goalkeeper.actor, f.gk);
+    const n = Math.min(this.defenders.length, f.defs.length);
+    for (let i = 0; i < n; i++) {
+      this.applyReplayActor(this.defenders[i].actor, f.defs[i]);
+    }
+
+    if (f.ball.trail !== this.replayTrail) {
+      this.replayTrail = f.ball.trail;
+      this.ballVisual.setTrailActive(f.ball.trail);
+    }
+    this.ballVisual.updatePosition(f.ball.x, f.ball.y, f.ball.z);
+
+    if (f.route !== this.replayAppliedRoute) {
+      this.replayAppliedRoute = f.route;
+      const r = f.route;
+      this.routeVisualizer.setRoute(r.route, r.playerPos, r.blocked, r.hideBeacon);
+    }
+    if (f.aim !== this.replayAppliedAim) {
+      this.replayAppliedAim = f.aim;
+      const a = f.aim;
+      this.routeVisualizer.setManualAim(a.visible, a.origin, a.dirX, a.dirZ, a.blocked);
+    }
+    this.passVisState = f.pass;
+    this.replayCelebrate = f.celebrate;
+    this.applyReplayCamera(f);
+  }
 
   private stepSimulation(dt: number): void {
     if (this.phase === 'PLAYING') {
@@ -835,7 +1190,7 @@ export class GameEngine {
     // 4. Update visual aids (route ribbon OR manual shot aim arrow). Only the ball carrier shoots.
     if (this.activeRoute) {
       this.refreshRouteVisual();
-      this.routeVisualizer.setManualAim(false, { x: 0, z: 0 }, 0, -1, false);
+      this.setAimVisual(false, { x: 0, z: 0 }, 0, -1, false);
     } else if (this.ballMode === 'PLAYER') {
       const aimDir = this.computeManualShotDirection();
       const targetPt = {
@@ -843,7 +1198,7 @@ export class GameEngine {
         z: this.ballZ + aimDir.z * 26,
       };
       const blocked = this.isShotLaneBlocked({ x: this.ballX, z: this.ballZ }, targetPt);
-      this.routeVisualizer.setManualAim(
+      this.setAimVisual(
         true,
         { x: this.ballX, z: this.ballZ },
         aimDir.x,
@@ -851,7 +1206,7 @@ export class GameEngine {
         blocked
       );
     } else {
-      this.routeVisualizer.setManualAim(false, { x: 0, z: 0 }, 0, -1, false);
+      this.setAimVisual(false, { x: 0, z: 0 }, 0, -1, false);
     }
 
     // 5. Check if player reached the mouse-placed Shoot Point -> open shoot cut-in decision!
@@ -1123,7 +1478,7 @@ export class GameEngine {
         this.activeRoute = null;
       }
       this.refreshRouteVisual();
-      this.routeVisualizer.setManualAim(false, { x: 0, z: 0 }, 0, -1, false);
+      this.setAimVisual(false, { x: 0, z: 0 }, 0, -1, false);
     } else {
       this.ally.facing = facing;
       this.ally.actor.setFacingAngle(facing);
@@ -1367,8 +1722,8 @@ export class GameEngine {
     this.goalkeeper.actor.setAnimState('idle', 0);
 
     // Show crisp dashed shot preview arrow from ball to goal during the cut-in (without beacon clutter)!
-    this.routeVisualizer.setManualAim(false, { x: 0, z: 0 }, 0, -1, false);
-    this.routeVisualizer.setRoute(
+    this.setAimVisual(false, { x: 0, z: 0 }, 0, -1, false);
+    this.setRouteVisual(
       {
         points: [{ x: this.ballX, z: this.ballZ }],
         shootPoint: { x: this.ballX, z: this.ballZ },
@@ -1396,8 +1751,8 @@ export class GameEngine {
     this.playerActor.setFacingAngle(this.playerFacing);
     this.playerActor.setAnimState('kick', 1);
 
-    this.routeVisualizer.setRoute(null, { x: this.playerX, z: this.playerZ }, false);
-    this.routeVisualizer.setManualAim(false, { x: 0, z: 0 }, 0, -1, false);
+    this.setRouteVisual(null, { x: this.playerX, z: this.playerZ }, false);
+    this.setAimVisual(false, { x: 0, z: 0 }, 0, -1, false);
     this.activeRoute = null;
 
     this.ballVx = 0;
@@ -1595,6 +1950,7 @@ export class GameEngine {
         this.ballVisual.updatePosition(this.ballX, Math.max(0.55, this.ballY), this.ballZ);
         this.ballVisual.setTrailActive(false);
         this.pitchVisuals.triggerNetRipple(this.ballX);
+        this.recorder.addEvent('net', 'triggerNetRipple', [this.ballX]);
         this.effects.spawnGoalConfetti(this.ballX, PITCH.GOAL_LINE_Z - 0.5);
         this.cameraRig.triggerShake(0.25, 0.22);
         this.finishRound('GOAL');
@@ -1619,6 +1975,11 @@ export class GameEngine {
 
   private finishRound(outcome: RoundOutcome, activeDefender?: DefenderEntity): void {
     const isGoal = outcome === 'GOAL';
+    if (this.recorder.active) {
+      // Keep rolling a little longer (celebration / ball in the net), then the replay is complete
+      this.recorder.tailLeft = REPLAY_TAIL_SEC;
+      this.replayReady = this.recorder.frames.length > 1;
+    }
     this.lastOutcome = outcome;
     this.phase = 'ROUND_RESULT';
     this.roundResultGuardTimer = 0.35;
@@ -1630,8 +1991,8 @@ export class GameEngine {
     });
 
     this.input.clearMovementState();
-    this.routeVisualizer.setRoute(null, { x: this.playerX, z: this.playerZ }, false);
-    this.routeVisualizer.setManualAim(false, { x: 0, z: 0 }, 0, -1, false);
+    this.setRouteVisual(null, { x: this.playerX, z: this.playerZ }, false);
+    this.setAimVisual(false, { x: 0, z: 0 }, 0, -1, false);
 
     if (isGoal) {
       this.playerActor.setAnimState('celebrate');
@@ -1671,7 +2032,7 @@ export class GameEngine {
 
   private refreshRouteVisual(): void {
     if (!this.activeRoute) {
-      this.routeVisualizer.setRoute(null, { x: this.playerX, z: this.playerZ }, false);
+      this.setRouteVisual(null, { x: this.playerX, z: this.playerZ }, false);
       return;
     }
 
@@ -1683,7 +2044,7 @@ export class GameEngine {
       );
     }
 
-    this.routeVisualizer.setRoute(
+    this.setRouteVisual(
       this.activeRoute,
       { x: this.playerX, z: this.playerZ },
       blocked
@@ -1724,6 +2085,9 @@ export class GameEngine {
       ballMode: this.ballMode,
       passLaneOpen: this.passLaneOpen,
       passPending: this.passPending,
+      replayAvailable: this.replayReady && (this.phase === 'ROUND_RESULT' || this.phase === 'REPLAY'),
+      replayPlaying: this.phase === 'REPLAY' && this.replayPlaying,
+      replayEnded: this.phase === 'REPLAY' && this.replayEnded,
     });
   }
 }
