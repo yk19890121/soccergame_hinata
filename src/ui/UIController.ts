@@ -18,6 +18,10 @@ export interface UIActions {
   onClearRoute: () => void;
   onShoot: () => void;
   onNextRound: () => void;
+  onWatchReplay: () => void;
+  onReplayPlay: () => void;
+  onReplayStop: () => void;
+  onReplayNext: () => void;
   onPlayAgain: () => void;
   onOpenTitle: () => void;
   onSettingsChange: (partial: Partial<GameSettings>, restartSession?: boolean) => void;
@@ -150,6 +154,14 @@ export class UIController {
   private roundHeadlineEl!: HTMLElement;
   private roundSubEl!: HTMLElement;
   private btnNextRoundEl!: HTMLButtonElement;
+  private btnWatchReplayEl!: HTMLButtonElement;
+
+  private replayBadgeWrapEl!: HTMLElement;
+  private replayDockEl!: HTMLElement;
+  private replayProgressFillEl!: HTMLElement;
+  private btnReplayPlayEl!: HTMLButtonElement;
+  private btnReplayStopEl!: HTMLButtonElement;
+  private btnReplayNextEl!: HTMLButtonElement;
 
   private finalOverlayEl!: HTMLElement;
   private finalBadgeEl!: HTMLElement;
@@ -196,6 +208,12 @@ export class UIController {
     this.keepTimerEl.classList.toggle('is-urgent', remainingSec < 1);
   }
 
+  /** Replay position 0..1 (null = replay closed). */
+  public setReplayProgress(fraction: number | null): void {
+    if (fraction === null) return;
+    this.replayProgressFillEl.style.width = `${Math.max(0, Math.min(1, fraction)) * 100}%`;
+  }
+
   public render(snapshot: EngineSnapshot): void {
     this.lastSnapshot = snapshot;
     const {
@@ -212,6 +230,9 @@ export class UIController {
       ballMode,
       passLaneOpen,
       passPending,
+      replayAvailable,
+      replayPlaying,
+      replayEnded,
     } = snapshot;
 
     // 1. Top Compact HUD (de-prioritizes history pips & enemy details on small phones)
@@ -404,11 +425,27 @@ export class UIController {
       this.roundSubEl.textContent = copy.sub;
       this.btnNextRoundEl.textContent =
         roundIndex + 1 >= totalRounds ? TEXTS.BTN_SEE_RESULT : TEXTS.BTN_NEXT_ROUND;
+      this.btnWatchReplayEl.classList.toggle('hidden', !replayAvailable);
       if (enteringResult) {
         this.playResultCutin(lastOutcome);
       }
     } else {
       this.roundResultWrapEl.classList.remove('play');
+    }
+
+    // 8b. Replay screen: "リプレイ" badge + さいせい / ストップ / つぎの チャレンジへ
+    const replaying = phase === 'REPLAY';
+    this.replayBadgeWrapEl.classList.toggle('hidden', !replaying);
+    this.replayDockEl.classList.toggle('hidden', !replaying);
+    if (replaying) {
+      this.btnReplayPlayEl.textContent = replayEnded ? `↺ ${TEXTS.BTN_REPLAY_AGAIN}` : `▶ ${TEXTS.BTN_REPLAY_PLAY}`;
+      this.btnReplayPlayEl.disabled = replayPlaying;
+      this.btnReplayPlayEl.classList.toggle('is-inactive', replayPlaying);
+      this.btnReplayStopEl.disabled = !replayPlaying;
+      this.btnReplayStopEl.classList.toggle('is-inactive', !replayPlaying);
+      this.btnReplayNextEl.textContent =
+        roundIndex + 1 >= totalRounds ? TEXTS.BTN_SEE_RESULT : `${TEXTS.BTN_NEXT_ROUND} ▶`;
+      this.replayBadgeWrapEl.classList.toggle('is-stopped', !replayPlaying);
     }
 
     // 9. Final Result screen
@@ -585,6 +622,18 @@ export class UIController {
     `;
     topStack.appendChild(this.pausedBadgeWrapEl);
 
+    // "リプレイ" pill (same calm style as "ストップちゅう", with a red dot)
+    this.replayBadgeWrapEl = document.createElement('div');
+    this.replayBadgeWrapEl.className = 'paused-badge-wrap replay-badge-wrap hidden';
+    this.replayBadgeWrapEl.innerHTML = `
+      <div class="stop-telop-pill replay-pill" role="status">
+        <span class="stop-telop-gloss" aria-hidden="true"></span>
+        <span class="replay-dot" aria-hidden="true"></span>
+        <span class="stop-telop-text">${TEXTS.REPLAY_BADGE}</span>
+      </div>
+    `;
+    topStack.appendChild(this.replayBadgeWrapEl);
+
     this.root.appendChild(topStack);
 
     // Big side panels beside the pitch (wide screens). They replace the small top banners.
@@ -722,6 +771,19 @@ export class UIController {
     `;
     bottomStack.appendChild(this.playControlsEl);
 
+    // 6. Replay controls: progress bar + さいせい / ストップ / つぎの チャレンジへ side by side
+    this.replayDockEl = document.createElement('div');
+    this.replayDockEl.className = 'replay-dock hidden';
+    this.replayDockEl.innerHTML = `
+      <div class="replay-progress" aria-hidden="true"><i id="replay-progress-fill"></i></div>
+      <div class="ready-action-bar replay-bar">
+        <button type="button" id="btn-replay-play" class="btn-resume btn-replay-play">▶ ${TEXTS.BTN_REPLAY_PLAY}</button>
+        <button type="button" id="btn-replay-stop" class="btn-stop btn-replay-stop">■ ${TEXTS.BTN_REPLAY_STOP}</button>
+        <button type="button" id="btn-replay-next" class="btn-primary btn-replay-next">${TEXTS.BTN_NEXT_ROUND} ▶</button>
+      </div>
+    `;
+    bottomStack.appendChild(this.replayDockEl);
+
     this.root.appendChild(bottomStack);
 
     // Big pass button at the bottom centre: shown while the teammate holds the ball
@@ -759,6 +821,7 @@ export class UIController {
           <h2 id="round-result-headline" class="result-headline"></h2>
           <p id="round-result-sub" class="result-sub"></p>
           <div class="card-actions">
+            <button type="button" id="btn-watch-replay" class="btn-secondary btn-watch-replay hidden">▶ ${TEXTS.BTN_WATCH_REPLAY}</button>
             <button type="button" id="btn-next-round" class="btn-primary"></button>
           </div>
         </div>
@@ -874,6 +937,11 @@ export class UIController {
     this.roundHeadlineEl = this.root.querySelector('#round-result-headline')!;
     this.roundSubEl = this.root.querySelector('#round-result-sub')!;
     this.btnNextRoundEl = this.root.querySelector('#btn-next-round')!;
+    this.btnWatchReplayEl = this.root.querySelector('#btn-watch-replay')!;
+    this.replayProgressFillEl = this.root.querySelector('#replay-progress-fill')!;
+    this.btnReplayPlayEl = this.root.querySelector('#btn-replay-play')!;
+    this.btnReplayStopEl = this.root.querySelector('#btn-replay-stop')!;
+    this.btnReplayNextEl = this.root.querySelector('#btn-replay-next')!;
 
     this.finalBadgeEl = this.root.querySelector('#final-badge-emoji')!;
     this.finalScoreEl = this.root.querySelector('#final-score-big')!;
@@ -995,6 +1063,26 @@ export class UIController {
     this.btnNextRoundEl.addEventListener('click', () => {
       blurActive();
       this.actions.onNextRound();
+    });
+
+    this.btnWatchReplayEl.addEventListener('click', () => {
+      blurActive();
+      this.actions.onWatchReplay();
+    });
+
+    this.btnReplayPlayEl.addEventListener('click', () => {
+      blurActive();
+      this.actions.onReplayPlay();
+    });
+
+    this.btnReplayStopEl.addEventListener('click', () => {
+      blurActive();
+      this.actions.onReplayStop();
+    });
+
+    this.btnReplayNextEl.addEventListener('click', () => {
+      blurActive();
+      this.actions.onReplayNext();
     });
 
     this.root.querySelector('#btn-play-again')!.addEventListener('click', () => {

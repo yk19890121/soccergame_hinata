@@ -22,6 +22,11 @@ async function bootstrap(): Promise<void> {
         ui.setAllyTimer(remaining);
       }
     },
+    onReplayProgress: (fraction) => {
+      if (ui) {
+        ui.setReplayProgress(fraction);
+      }
+    },
   });
 
   ui = new UIController(uiRoot, {
@@ -36,6 +41,10 @@ async function bootstrap(): Promise<void> {
     onClearRoute: () => engine.clearDrawnRoute(),
     onShoot: () => engine.triggerManualShoot(),
     onNextRound: () => engine.nextRoundOrFinish(),
+    onWatchReplay: () => engine.startReplay(),
+    onReplayPlay: () => engine.playReplay(),
+    onReplayStop: () => engine.stopReplay(),
+    onReplayNext: () => engine.nextFromReplay(),
     onPlayAgain: () => engine.startSession(),
     onOpenTitle: () => engine.openTitle(),
     onSettingsChange: (partial, restartSession) =>

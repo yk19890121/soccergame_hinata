@@ -41,6 +41,9 @@ export class CharacterActor {
   private animClock = 0;
   private kickTimer = 0;
   private currentSpeedRatio = 0;
+  /** Bumped every time an animation clip (re)starts, so a replay can restart one-shot clips (kick, dive) exactly. */
+  private animSeq = 0;
+  private dangerLevel = 0;
 
   constructor(
     config: CharacterConfig,
@@ -99,15 +102,35 @@ export class CharacterActor {
     const forceRestart = state === 'kick' || state === 'dive_left' || state === 'dive_right';
     if (this.animState !== state || forceRestart) {
       this.animState = state;
+      this.animSeq += 1;
       this.playExternalClip(state);
     }
     this.currentSpeedRatio = speedRatio;
+  }
+
+  /** Changes only the run-speed ratio (used by the replay between clip starts). */
+  public setSpeedRatio(speedRatio: number): void {
+    this.currentSpeedRatio = speedRatio;
+  }
+
+  /** Everything a replay needs to draw this character again in the same pose. */
+  public getReplayState(): { x: number; z: number; f: number; s: CharacterAnimState; sp: number; q: number; d: number } {
+    return {
+      x: this.root.position.x,
+      z: this.root.position.z,
+      f: this.visualRoot.rotation.y,
+      s: this.animState,
+      sp: this.currentSpeedRatio,
+      q: this.animSeq,
+      d: this.dangerLevel,
+    };
   }
 
   public setDangerHighlight(intensity: number): void {
     if (!this.dangerRing) return;
     const mat = this.dangerRing.material as THREE.MeshBasicMaterial;
     const clamped = Math.max(0, Math.min(1, intensity));
+    this.dangerLevel = clamped;
     mat.opacity = clamped * 0.55;
     const scale = 1.0 + clamped * 0.18;
     this.dangerRing.scale.set(scale, scale, 1);
