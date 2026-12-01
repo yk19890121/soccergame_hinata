@@ -5,7 +5,8 @@ import type { DribbleRoute, Vec2 } from './types';
  * Replay of the last round (kickoff → goal / ball lost).
  *
  * Every rendered frame of the round is stored as a plain snapshot of what was on screen: the
- * characters, the ball, the drawn line, the shot arrow, the pass arrow and the camera. Things that
+ * characters, the ball, the drawn line, the shot arrow and the pass arrow. The replay is always
+ * shown in the full half-court view, so the camera is not recorded. Things that
  * happen once (effects, sounds, telops) are stored as timed events. Only the latest round is kept:
  * the next kickoff overwrites it.
  *
@@ -59,8 +60,6 @@ export interface ReplayFrame {
   gk: ActorFrame;
   defs: ActorFrame[];
   ball: { x: number; y: number; z: number; trail: boolean };
-  /** Camera position + quaternion. */
-  cam: [number, number, number, number, number, number, number];
   /** Shared (not copied) between frames while unchanged, so a change is a cheap reference check. */
   route: RouteVisState;
   aim: AimVisState;
@@ -151,7 +150,6 @@ export class ReplayRecorder {
       this.heldFrame.route = fresh.route;
       this.heldFrame.aim = fresh.aim;
       this.heldFrame.pass = fresh.pass;
-      this.heldFrame.cam = fresh.cam;
       this.frozenAcc += dt;
       return;
     }

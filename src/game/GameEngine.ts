@@ -888,7 +888,6 @@ export class GameEngine {
   }
 
   private buildReplayFrame(t: number, celebrating: boolean): ReplayFrame {
-    const cam = this.cameraRig.camera;
     return {
       t,
       player: this.playerActor.getReplayState(),
@@ -896,15 +895,6 @@ export class GameEngine {
       gk: this.goalkeeper.actor.getReplayState(),
       defs: this.defenders.map((d) => d.actor.getReplayState()),
       ball: this.ballVisual.getReplayState(),
-      cam: [
-        cam.position.x,
-        cam.position.y,
-        cam.position.z,
-        cam.quaternion.x,
-        cam.quaternion.y,
-        cam.quaternion.z,
-        cam.quaternion.w,
-      ],
       route: this.routeVisState,
       aim: this.aimVisState,
       pass: this.passVisState,
@@ -931,6 +921,8 @@ export class GameEngine {
     this.replayAppliedAim = null;
     this.effects.clear();
     this.flashTelop = null;
+    // The replay is always watched in the full half-court view ("ずっと ぜんたい"), whatever the live camera did
+    this.cameraRig.snapToWide();
     const f0 = frames[0];
     this.ballVisual.reset(f0.ball.x, f0.ball.y, f0.ball.z);
     this.ballVisual.setTrailActive(false);
@@ -994,11 +986,7 @@ export class GameEngine {
 
   private stepReplay(dt: number): void {
     const frames = this.recorder.frames;
-    if (frames.length === 0) return;
-    const current = frames[this.replayIdx];
-    // The camera is re-applied every frame so a window resize cannot knock it out of the replay view
-    this.applyReplayCamera(current);
-    if (!this.replayPlaying) return;
+    if (frames.length === 0 || !this.replayPlaying) return;
 
     const duration = this.recorder.duration;
     this.replayT = Math.min(duration, this.replayT + dt);
@@ -1070,14 +1058,6 @@ export class GameEngine {
     actor.setDangerHighlight(a.d);
   }
 
-  private applyReplayCamera(f: ReplayFrame): void {
-    const cam = this.cameraRig.camera;
-    const c = f.cam;
-    cam.position.set(c[0], c[1], c[2]);
-    cam.quaternion.set(c[3], c[4], c[5], c[6]);
-    cam.updateMatrixWorld();
-  }
-
   private applyReplayFrame(f: ReplayFrame): void {
     this.applyReplayActor(this.playerActor, f.player);
     this.applyReplayActor(this.ally.actor, f.ally);
@@ -1105,7 +1085,6 @@ export class GameEngine {
     }
     this.passVisState = f.pass;
     this.replayCelebrate = f.celebrate;
-    this.applyReplayCamera(f);
   }
 
   private stepSimulation(dt: number): void {
